@@ -791,8 +791,19 @@ struct AudioSpeakResponse: Codable, Hashable {
 struct HermesConfig: Codable, Hashable {
     struct Agent: Codable, Hashable {
         var reasoningEffort: String?
-        var personalities: [String]?
+        /// An array on some gateways and a dictionary keyed by personality name
+        /// on others, so it is kept as a loose value and read through
+        /// `personalityNames`.
+        var personalities: FlexibleValue?
         var serviceTier: String?
+
+        var personalityNames: [String] {
+            switch personalities {
+            case .array(let items): return items.compactMap(\.string)
+            case .object(let map): return map.keys.sorted()
+            default: return []
+            }
+        }
     }
     struct Display: Codable, Hashable {
         @LenientFlag var showReasoning: Bool?
@@ -830,6 +841,22 @@ struct HermesConfig: Codable, Hashable {
     var terminal: Terminal?
     var stt: [String: FlexibleValue]?
     var voice: Voice?
+
+    enum CodingKeys: String, CodingKey {
+        case agent, display, desktop, terminal, stt, voice
+    }
+
+    /// Each section decodes on its own: one field whose shape this build does
+    /// not know yet must not blank the entire settings screen.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try? container.decode(Agent.self, forKey: .agent)
+        display = try? container.decode(Display.self, forKey: .display)
+        desktop = try? container.decode(Desktop.self, forKey: .desktop)
+        terminal = try? container.decode(Terminal.self, forKey: .terminal)
+        stt = try? container.decode([String: FlexibleValue].self, forKey: .stt)
+        voice = try? container.decode(Voice.self, forKey: .voice)
+    }
 }
 
 // MARK: - Starmap

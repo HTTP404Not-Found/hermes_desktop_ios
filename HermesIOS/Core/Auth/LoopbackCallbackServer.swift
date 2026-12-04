@@ -57,10 +57,9 @@ final class LoopbackCallbackServer {
 
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-        // Loopback only: the gateway validates that the redirect host is an IP
-        // literal on the loopback interface, and a wider bind would ask the user
-        // for Local Network permission for no reason.
-        parameters.requiredInterfaceType = .loopback
+        // The gateway only checks the *redirect URL's* host (127.0.0.1); the
+        // listener itself binds normally, because a loopback-restricted listener
+        // can fail to bind on iOS and then no code would ever arrive.
 
         let listener: NWListener
         do {

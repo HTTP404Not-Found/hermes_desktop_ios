@@ -18,7 +18,7 @@ enum HermesError: LocalizedError, Equatable {
         case .unreachable(let host):
             return "無法連線到 \(host)。請確認伺服器已啟動，並且 iPhone 與它在同一個網路。"
         case .unauthorized:
-            return "API 金鑰無效或已過期。"
+            return "這個伺服器要求登入，或目前的工作階段已過期。"
         case .server(let status, let body):
             let detail = body.isEmpty ? "" : " — \(body.prefix(200))"
             return "伺服器回應錯誤（HTTP \(status)）\(detail)"

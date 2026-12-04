@@ -41,6 +41,7 @@ final class HermesAuth {
     @ObservationIgnored private let keychain = KeychainStore.shared
     @ObservationIgnored private let callbackServer = LoopbackCallbackServer()
     @ObservationIgnored private var webSession: ASWebAuthenticationSession?
+    @ObservationIgnored private var codeContinuation: CheckedContinuation<String, Error>?
     @ObservationIgnored private var contextProvider: WebAuthContext?
 
     private static let storageKey = "hermes.auth.tokens"
@@ -80,15 +81,29 @@ final class HermesAuth {
         let code: String = try await withCheckedThrowingContinuation { continuation in
             // Re-arm the handlers now that the port is known: the first
             // callback decides the outcome, so both must land on this attempt.
+            codeContinuation = continuation
             callbackServer.setHandlers(
                 onCode: { code, returnedState in
                     guard returnedState == nil || returnedState == clientState else { return }
+                    self.codeContinuation = nil
                     continuation.resume(returning: code)
                 },
                 onFailure: { message in
+                    self.codeContinuation = nil
                     continuation.resume(throwing: HermesError.transport(message))
                 }
             )
+
+            // The browser can come back without ever reaching the listener; the
+            // button must not sit on "signing in" forever.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(300))
+                guard let self, self.state == .signingIn else { return }
+                self.callbackServer.stop()
+                self.webSession?.cancel()
+                self.webSession = nil
+                self.failPendingCode("登入沒有完成：瀏覽器沒有把授權碼帶回來。")
+            }
 
             guard var components = URLComponents(
                 url: baseURL.appendingPathComponent("/auth/native/authorize"),
@@ -134,12 +149,24 @@ final class HermesAuth {
         }
     }
 
+    /// End the pending wait, whichever side decided it is over.
+    private func failPendingCode(_ message: String) {
+        guard let continuation = codeContinuation else { return }
+        codeContinuation = nil
+        continuation.resume(throwing: HermesError.transport(message))
+    }
+
     private func present(_ url: URL) {
         let context = WebAuthContext()
         contextProvider = context
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in
-            // Reaching here without a code means the sheet was dismissed; the
-            // loopback listener reports the real failure.
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { [weak self] _, error in
+            // Reaching here without a code means the sheet was dismissed: end
+            // the wait now rather than letting the button spin.
+            guard let self, error != nil else { return }
+            Task { @MainActor in
+                self.callbackServer.stop()
+                self.failPendingCode("已取消登入。")
+            }
         }
         session.presentationContextProvider = context
         // Keep the user's existing gateway cookie when there is one.
