@@ -1,0 +1,2447 @@
+#!/usr/bin/env python3
+"""A stand-in Hermes gateway for driving the iOS app without a real backend.
+
+Every payload mirrors the shape the real gateway returns (checked against
+`hermes_cli/web_routers/*` and `apps/shared/src/gateway-contract.generated.ts`),
+so a screen that renders against this fixture renders against the real contract.
+Mutations really change the in-memory state, so a toggle or a rename survives a
+refresh the way it does against the gateway.
+
+An unknown path answers 404 and is logged, which is how a missing fixture is
+discovered.
+
+    python3 scripts/mock-gateway.py                 # 127.0.0.1:8787
+    MOCK_PORT=9000 python3 scripts/mock-gateway.py
+
+The socket speaks the subset of JSON-RPC the app uses. Prompts steer it:
+
+    "核准"      -> an approval server request (string id, method `approval`)
+    "事件核准"  -> a canonical `approval.request` event keyed by `prompt_id`
+    "澄清"      -> a clarify server request
+    "事件澄清"  -> a canonical `clarify.request` event
+    "失敗"      -> the turn ends with `message.complete {status: error}`
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import struct
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+PORT = int(os.environ.get("MOCK_PORT", "8787"))
+# MOCK_AUTH=1 makes the mock behave like a gateway exposed on the network: the
+# status endpoint advertises a sign-in, every scoped call needs a bearer, and the
+# native PKCE flow is served so the app's login can be exercised end to end.
+AUTH_ON = os.environ.get("MOCK_AUTH") == "1"
+HOST = os.environ.get("MOCK_HOST", "127.0.0.1")
+NOW = datetime.now(timezone.utc)
+LOCK = threading.RLock()
+
+
+def iso(dt):
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def ago(**kwargs):
+    return iso(NOW - timedelta(**kwargs))
+
+
+def ahead(**kwargs):
+    return iso(NOW + timedelta(**kwargs))
+
+
+# --------------------------------------------------------------------------- state
+
+
+def make_session(sid, title, preview, cwd, branch, model, provider, last_active, **extra):
+    row = {
+        "id": sid,
+        "title": title,
+        "preview": preview,
+        "cwd": cwd,
+        "git_branch": branch,
+        "git_repo_root": cwd,
+        "project_id": None,
+        "archived": False,
+        "pinned": False,
+        "hidden": False,
+        "unread": False,
+        "is_active": False,
+        "scheduler_owned": False,
+        "cron_execution_id": None,
+        "parent_session_id": None,
+        "message_count": 12,
+        "tool_call_count": 7,
+        "model": model,
+        "provider": provider,
+        "input_tokens": 18420,
+        "output_tokens": 3910,
+        "actual_cost_usd": 0.184,
+        "started_at": ago(hours=3),
+        "last_active": last_active,
+        "source": "desktop",
+        "profile": "default",
+        "is_default_profile": True,
+    }
+    row.update(extra)
+    return row
+
+
+STATE = {
+    "model": {"provider": "anthropic", "model": "claude-sonnet-4-5"},
+    "sessions": [
+        make_session(
+            "sess-ios-port",
+            "把 Hermes desktop 移植到 iOS",
+            "已修掉 32 個編譯錯誤，現在在補能力與設定分頁。",
+            "/Users/you/Documents/hermes_ios",
+            "main",
+            "claude-sonnet-4-5",
+            "anthropic",
+            ago(minutes=2),
+            is_active=True,
+            message_count=48,
+            tool_call_count=31,
+            input_tokens=412_880,
+            output_tokens=38_210,
+            actual_cost_usd=2.417,
+        ),
+        make_session(
+            "sess-gateway",
+            "修正閘道器重連後的串流中斷",
+            "重連後 execution_generation 沒有更新，導致 session.interrupt 被拒絕。",
+            "/Users/you/Projects/gateway",
+            "fix/reconnect-generation",
+            "gpt-5",
+            "openai",
+            ago(minutes=25),
+            unread=True,
+            message_count=19,
+        ),
+        make_session(
+            "sess-cron-digest",
+            "每日晨間摘要",
+            "例程執行完成：3 個專案有未提交變更。",
+            "/Users/you/Projects",
+            "main",
+            "claude-sonnet-4-5",
+            "anthropic",
+            ago(hours=3),
+            scheduler_owned=True,
+            cron_execution_id="exec-7f31",
+            source="cron",
+            message_count=6,
+        ),
+        make_session(
+            "sess-telegram",
+            "Telegram 群組：部署通知",
+            "已把部署結果送到 Telegram 群組。",
+            "/Users/you/Projects/deploy",
+            "main",
+            "claude-sonnet-4-5",
+            "anthropic",
+            ago(hours=5),
+            handoff_platform="telegram",
+            handoff_state="delivered",
+            source="messaging",
+            message_count=9,
+        ),
+        make_session(
+            "sess-design",
+            "設計系統：Hermes Portal 配色",
+            "品牌主藍 #0000F2，八個強調色與深淺底色對應表。",
+            "/Users/you/Projects/portal",
+            "main",
+            "claude-opus-4-1",
+            "anthropic",
+            ago(days=1),
+            pinned=True,
+            message_count=27,
+        ),
+        make_session(
+            "sess-archive",
+            "研究 SwiftUI 動畫曲線",
+            "spring 與 easeInOut 在列表展開時的差異。",
+            "/Users/you/Projects/portal",
+            "main",
+            "claude-sonnet-4-5",
+            "anthropic",
+            ago(days=3),
+            archived=True,
+            message_count=14,
+        ),
+    ],
+    "messages": {},
+    "skills": [
+        {"name": "code-review", "description": "審查差異並回報具體缺陷", "category": "開發", "enabled": True, "provenance": "bundled", "locked": False, "usage": 42},
+        {"name": "docs-writer", "description": "把程式碼變更寫成使用者文件", "category": "寫作", "enabled": True, "provenance": "bundled", "locked": False, "usage": 17},
+        {"name": "release-notes", "description": "從合併記錄產生版本說明", "category": "寫作", "enabled": False, "provenance": "hub", "locked": False, "usage": 3},
+        {"name": "db-migration", "description": "產生可回滾的資料庫遷移", "category": "資料", "enabled": True, "provenance": "hub", "locked": False, "usage": 8},
+        {"name": "incident-report", "description": "整理事故時間軸與後續處理", "category": "營運", "enabled": True, "provenance": "bundled", "locked": True, "usage": 5},
+        {"name": "ui-audit", "description": "檢查介面的對比、可觸及範圍與一致性", "category": "設計", "enabled": False, "provenance": "local", "locked": False, "usage": 0},
+    ],
+    "toolsets": [
+        {"name": "filesystem", "label": "檔案系統", "description": "讀寫工作目錄內的檔案", "configured": True, "enabled": True, "tools": ["read_file", "write_file", "list_dir", "search"]},
+        {"name": "terminal", "label": "終端機", "description": "在沙箱內執行 shell 指令", "configured": True, "enabled": True, "tools": ["terminal", "execute_code"]},
+        {"name": "browser", "label": "瀏覽器", "description": "開啟網頁、截圖、填表", "configured": True, "enabled": False, "tools": ["browser_navigate", "browser_click", "browser_snapshot"]},
+        {"name": "web", "label": "網路搜尋", "description": "搜尋與擷取公開網頁", "configured": True, "enabled": True, "tools": ["web_search", "web_fetch"]},
+        {"name": "memory", "label": "記憶", "description": "讀寫代理的長期記憶", "configured": True, "enabled": True, "tools": ["memory_search", "memory_write"]},
+        {"name": "delegation", "label": "委派", "description": "把子任務交給其他代理", "configured": False, "enabled": False, "tools": ["delegate", "subagent_status"]},
+    ],
+    "mcp_servers": [
+        {"name": "github", "transport": "http", "url": "https://mcp.example.com/github", "enabled": True, "tools": ["create_issue", "list_prs", "comment"]},
+        {"name": "postgres", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres"], "enabled": True, "tools": ["query", "describe_table"]},
+        {"name": "figma", "transport": "http", "url": "https://mcp.example.com/figma", "enabled": False, "tools": ["get_frame", "list_files"]},
+    ],
+    "profiles": [
+        {"name": "default", "path": "/Users/you/.hermes", "display_name": "預設代理", "bot_title": "Hermes", "has_env": True, "is_default": True, "model": "claude-sonnet-4-5", "provider": "anthropic", "skill_count": 6},
+        {"name": "research", "path": "/Users/you/.hermes/profiles/research", "display_name": "研究代理", "bot_title": "Research", "has_env": True, "is_default": False, "model": "gpt-5", "provider": "openai", "skill_count": 3},
+        {"name": "ops", "path": "/Users/you/.hermes/profiles/ops", "display_name": "營運代理", "bot_title": "Ops", "has_env": False, "is_default": False, "model": "claude-sonnet-4-5", "provider": "anthropic", "skill_count": 2},
+    ],
+    "souls": {
+        "default": "# Hermes\n\n你是 Hermes，一個直接、具體、會先動手再回報的代理。\n\n- 先讀檔案再下結論\n- 回答用繁體中文\n",
+        "research": "# Research\n\n專注在資料來源與交叉驗證。\n",
+        "ops": "# Ops\n\n優先保護生產環境，變更前先確認回滾方式。\n",
+    },
+    "cron_jobs": [
+        {
+            "id": "job-digest",
+            "name": "每日晨間摘要",
+            "prompt": "整理昨天各專案的未提交變更，列出需要我處理的事項。",
+            "schedule": {"kind": "cron", "expr": "0 8 * * *", "display": "每天 08:00"},
+            "schedule_display": "每天 08:00",
+            "enabled": True,
+            "deliver": "origin",
+            "model": "claude-sonnet-4-5",
+            "provider": "anthropic",
+            "skills": ["code-review"],
+            "script": None,
+            "no_agent": False,
+            "profile": "default",
+            "state": "scheduled",
+            "repeat": {"times": None, "completed": 12},
+            "catch_up": True,
+            "context_from": [],
+            "last_run_at": ago(hours=3),
+            "last_status": "success",
+            "last_error": None,
+            "last_delivery_error": None,
+            "last_run_silent": False,
+            "failure_streak": 0,
+            "next_run_at": ahead(hours=21),
+            "latest_execution": {"id": "exec-7f31", "status": "completed", "delivery_outcome": "delivered", "error": None, "claimed_at": ago(hours=3, minutes=2)},
+            "created_at": ago(days=30),
+        },
+        {
+            "id": "job-backup",
+            "name": "每週資料庫備份",
+            "prompt": "執行備份腳本並回報結果。",
+            "schedule": {"kind": "cron", "expr": "0 3 * * 1", "display": "每週一 03:00"},
+            "schedule_display": "每週一 03:00",
+            "enabled": True,
+            "deliver": "local",
+            "model": None,
+            "provider": None,
+            "skills": [],
+            "script": "/Users/you/Projects/ops/backup.sh",
+            "no_agent": True,
+            "profile": "default",
+            "state": "scheduled",
+            "repeat": {"times": None, "completed": 4},
+            "catch_up": False,
+            "context_from": [],
+            "last_run_at": ago(days=2),
+            "last_status": "failed",
+            "last_error": "備份腳本以狀態 2 結束：磁碟空間不足",
+            "last_delivery_error": None,
+            "last_run_silent": False,
+            "failure_streak": 2,
+            "next_run_at": ahead(days=3),
+            "latest_execution": {"id": "exec-22a0", "status": "failed", "delivery_outcome": None, "error": "磁碟空間不足", "claimed_at": ago(days=2, minutes=1)},
+            "created_at": ago(days=60),
+        },
+        {
+            "id": "job-release",
+            "name": "版本說明草稿",
+            "prompt": "根據本週的合併記錄產生版本說明草稿。",
+            "schedule": {"kind": "interval", "minutes": 10080, "display": "每 7 天"},
+            "schedule_display": "每 7 天",
+            "enabled": False,
+            "deliver": "telegram",
+            "model": "claude-sonnet-4-5",
+            "provider": "anthropic",
+            "skills": ["release-notes"],
+            "script": None,
+            "no_agent": False,
+            "profile": "default",
+            "state": "paused",
+            "repeat": {"times": 8, "completed": 3},
+            "catch_up": False,
+            "context_from": ["job-digest"],
+            "last_run_at": ago(days=9),
+            "last_status": "success",
+            "last_error": None,
+            "last_delivery_error": "Telegram 目標未設定",
+            "last_run_silent": False,
+            "failure_streak": 0,
+            "next_run_at": None,
+            "latest_execution": None,
+            "created_at": ago(days=45),
+        },
+        {
+            "id": "job-once",
+            "name": "一次性遷移檢查",
+            "prompt": "檢查資料庫遷移腳本是否可回滾。",
+            "schedule": {"kind": "once", "run_at": ahead(hours=5), "display": "一次：今天 19:00"},
+            "schedule_display": "一次：今天 19:00",
+            "enabled": True,
+            "deliver": "origin",
+            "model": "claude-sonnet-4-5",
+            "provider": "anthropic",
+            "skills": ["db-migration"],
+            "script": None,
+            "no_agent": False,
+            "profile": "default",
+            "state": "scheduled",
+            "repeat": {"times": 1, "completed": 0},
+            "catch_up": False,
+            "context_from": [],
+            "last_run_at": None,
+            "last_status": None,
+            "last_error": None,
+            "last_delivery_error": None,
+            "last_run_silent": False,
+            "failure_streak": 0,
+            "next_run_at": ahead(hours=5),
+            "latest_execution": None,
+            "created_at": ago(days=1),
+        },
+    ],
+    "platforms": [
+        {
+            "id": "telegram",
+            "name": "Telegram",
+            "description": "在 Telegram 群組或私訊中與代理對話",
+            "docs_url": "https://core.telegram.org/bots",
+            "configured": True,
+            "enabled": True,
+            "gateway_running": True,
+            "state": "connected",
+            "error_code": None,
+            "error_message": None,
+            "env_vars": [
+                {"key": "TELEGRAM_BOT_TOKEN", "description": "BotFather 發出的權杖", "is_set": True, "required": True},
+                {"key": "TELEGRAM_HOME_CHANNEL", "description": "預設傳送目標", "is_set": True, "required": False},
+            ],
+            "home_channel": "-1001234567890",
+            "ingress_url": None,
+            "updated_at": ago(days=2),
+            "relay_fronted": False,
+            "relay_exclusive": False,
+            "disabled_by_relay": False,
+        },
+        {
+            "id": "discord",
+            "name": "Discord",
+            "description": "在 Discord 伺服器頻道中與代理對話",
+            "docs_url": "https://discord.com/developers/docs",
+            "configured": False,
+            "enabled": False,
+            "gateway_running": False,
+            "state": "not_configured",
+            "error_code": None,
+            "error_message": None,
+            "env_vars": [
+                {"key": "DISCORD_BOT_TOKEN", "description": "Discord 開發者後台的權杖", "is_set": False, "required": True},
+            ],
+            "home_channel": None,
+            "ingress_url": None,
+            "updated_at": None,
+            "relay_fronted": True,
+            "relay_exclusive": False,
+            "disabled_by_relay": False,
+        },
+        {
+            "id": "whatsapp",
+            "name": "WhatsApp",
+            "description": "透過 WhatsApp 橋接服務接收與回覆訊息",
+            "docs_url": None,
+            "configured": True,
+            "enabled": True,
+            "gateway_running": False,
+            "state": "error",
+            "error_code": "bridge_unreachable",
+            "error_message": "橋接服務沒有回應（連線逾時）",
+            "env_vars": [
+                {"key": "WHATSAPP_BRIDGE_URL", "description": "橋接服務位址", "is_set": True, "required": True},
+            ],
+            "home_channel": None,
+            "ingress_url": None,
+            "updated_at": ago(hours=6),
+            "relay_fronted": False,
+            "relay_exclusive": False,
+            "disabled_by_relay": False,
+        },
+    ],
+    "webhooks": {
+        "enabled": True,
+        "base_url": "https://hooks.example.com/hermes",
+        "subscriptions": [
+            {"name": "github-push", "id": "wh-1", "enabled": True, "path": "/github", "platform": "github", "details": "GitHub push 事件", "events": ["push", "pull_request"], "skills": ["code-review"], "deliver": "origin", "deliver_only": False, "prompt": "檢查這次推送改了什麼，並回報風險。", "signature": "sha256", "url": "https://hooks.example.com/hermes/github", "secret_set": True},
+            {"name": "stripe-invoice", "id": "wh-2", "enabled": False, "path": "/stripe", "platform": "stripe", "details": "Stripe 發票通知", "events": ["invoice.paid"], "skills": [], "deliver": "telegram", "deliver_only": True, "prompt": "把發票摘要送到 Telegram。", "signature": None, "url": "https://hooks.example.com/hermes/stripe", "secret_set": False},
+        ],
+    },
+    "config": {
+        "agent": {"reasoning_effort": "medium", "personalities": ["direct", "concise"], "service_tier": "standard"},
+        "display": {
+            "show_reasoning": True,
+            "platforms": ["desktop", "ios"],
+            "personality": "direct",
+            "skin": "portal",
+            "interim_assistant_messages": True,
+            "busy_input_mode": "queue",
+            "timestamps": True,
+            "tool_progress": True,
+        },
+        "desktop": {"font_family": "Mona Sans", "repo_scan_enabled": True, "repo_scan_roots": ["/Users/you/Projects"], "repo_scan_exclude_paths": ["node_modules"]},
+        "terminal": {"cwd": "/Users/you/Documents/hermes_ios", "font_family": "JetBrains Mono"},
+        "voice": {
+            "max_recording_seconds": 120,
+            "auto_tts": False,
+            "stop_phrases": ["停止", "好了"],
+            "thinking_sound": True,
+            "barge_in": True,
+            "barge_in_threshold_multiplier": 1.5,
+            "silence_duration": 1.2,
+        },
+        "stt": {"provider": "whisper", "model": "large-v3"},
+    },
+    "env": {
+        "ANTHROPIC_API_KEY": {"description": "Anthropic API 金鑰", "category": "providers", "is_set": True, "is_password": True, "redacted_value": "sk-ant-…9f2a", "advanced": False, "tools": [], "provider": "anthropic", "provider_label": "Anthropic"},
+        "OPENAI_API_KEY": {"description": "OpenAI API 金鑰", "category": "providers", "is_set": True, "is_password": True, "redacted_value": "sk-…7c1d", "advanced": False, "tools": [], "provider": "openai", "provider_label": "OpenAI"},
+        "FIRECRAWL_API_KEY": {"description": "Firecrawl 擷取服務金鑰", "category": "tools", "is_set": False, "is_password": True, "redacted_value": None, "advanced": False, "tools": ["web_fetch"], "provider": "firecrawl", "provider_label": "Firecrawl"},
+        "TELEGRAM_BOT_TOKEN": {"description": "Telegram BotFather 權杖", "category": "messaging", "is_set": True, "is_password": True, "redacted_value": "1234:…abcd", "advanced": False, "tools": [], "provider": "telegram", "provider_label": "Telegram"},
+        "TERMINAL_TIMEOUT": {"description": "終端指令逾時秒數", "category": "advanced", "is_set": True, "is_password": False, "redacted_value": "1800", "advanced": True, "tools": ["terminal"], "provider": None, "provider_label": None},
+    },
+    "memory": {"active": "builtin", "builtin_files": {"memory": 128, "user": 14}},
+    "curator": {"enabled": True, "paused": False, "interval_hours": 24, "last_run_at": ago(hours=7), "min_idle_hours": 2, "stale_after_days": 30, "archive_after_days": 90},
+    "review_files": {
+        "uncommitted": [
+            {"path": "HermesIOS/Core/Models/HermesModels.swift", "added": 96, "removed": 18, "status": "M", "staged": False},
+            {"path": "HermesIOS/Features/Tabs/TabViews.swift", "added": 41, "removed": 6, "status": "M", "staged": True},
+            {"path": "HermesIOS/Features/Capabilities/SkillsListView.swift", "added": 182, "removed": 0, "status": "A", "staged": False},
+            {"path": "docs/ios-port-contract.md", "added": 4, "removed": 2, "status": "M", "staged": False},
+            {"path": "scripts/mock-gateway.py", "added": 0, "removed": 0, "status": "?", "staged": False},
+        ],
+        "branch": [
+            {"path": "HermesIOS/Core/Networking/HermesClient.swift", "added": 22, "removed": 9, "status": "M", "staged": False},
+            {"path": "HermesIOS/Core/State/HermesStore.swift", "added": 15, "removed": 3, "status": "M", "staged": False},
+        ],
+        "last_turn": [
+            {"path": "HermesIOS/Core/Models/HermesModels.swift", "added": 96, "removed": 18, "status": "M", "staged": False},
+        ],
+    },
+    "tree": {
+        "/Users/you/Documents/hermes_ios": [
+            {"name": "HermesIOS", "path": "/Users/you/Documents/hermes_ios/HermesIOS", "is_directory": True},
+            {"name": "HermesIOS.xcodeproj", "path": "/Users/you/Documents/hermes_ios/HermesIOS.xcodeproj", "is_directory": True},
+            {"name": "docs", "path": "/Users/you/Documents/hermes_ios/docs", "is_directory": True},
+            {"name": "scripts", "path": "/Users/you/Documents/hermes_ios/scripts", "is_directory": True},
+            {"name": "README.md", "path": "/Users/you/Documents/hermes_ios/README.md", "is_directory": False},
+        ],
+        "/Users/you/Documents/hermes_ios/HermesIOS": [
+            {"name": "App", "path": "/Users/you/Documents/hermes_ios/HermesIOS/App", "is_directory": True},
+            {"name": "Core", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core", "is_directory": True},
+            {"name": "DesignSystem", "path": "/Users/you/Documents/hermes_ios/HermesIOS/DesignSystem", "is_directory": True},
+            {"name": "Features", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Features", "is_directory": True},
+            {"name": "Resources", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Resources", "is_directory": True},
+        ],
+        "/Users/you/Documents/hermes_ios/HermesIOS/Core": [
+            {"name": "Models", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/Models", "is_directory": True},
+            {"name": "Networking", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/Networking", "is_directory": True},
+            {"name": "State", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/State", "is_directory": True},
+            {"name": "Storage", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/Storage", "is_directory": True},
+        ],
+        "/Users/you/Documents/hermes_ios/HermesIOS/Core/Models": [
+            {"name": "HermesChat.swift", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/Models/HermesChat.swift", "is_directory": False},
+            {"name": "HermesModels.swift", "path": "/Users/you/Documents/hermes_ios/HermesIOS/Core/Models/HermesModels.swift", "is_directory": False},
+        ],
+    },
+    "files": {
+        "/Users/you/Documents/hermes_ios/HermesIOS/Core/Models/HermesModels.swift": (
+            "import Foundation\n\n"
+            "/// One scheduled job.\n"
+            "struct CronJob: Codable, Identifiable, Hashable {\n"
+            "    var id: String\n"
+            "    var schedule: String?\n"
+            "    var deliver: String?\n"
+            "}\n"
+        ),
+        "/Users/you/Documents/hermes_ios/README.md": (
+            "# Hermes iOS\n\n"
+            "把 Hermes desktop 的設計與功能移植到 iPhone 與 iPad。\n\n"
+            "## 結構\n\n"
+            "- `HermesIOS/App` — 入口與分頁外殼\n"
+            "- `HermesIOS/Core` — 網路、狀態、模型\n"
+            "- `HermesIOS/DesignSystem` — 配色、字體、元件\n"
+            "- `HermesIOS/Features` — 各功能畫面\n"
+        ),
+    },
+}
+
+
+def transcript_for(sid):
+    """A transcript that exercises every row the chat renders."""
+    base = [
+        {
+            "id": f"{sid}-m1",
+            "role": "user",
+            "text": "幫我看一下例程列表為什麼是空的。",
+            "timestamp": ago(minutes=40),
+        },
+        {
+            "id": f"{sid}-m2",
+            "role": "assistant",
+            "text": "我先讀一下 `/api/cron/jobs` 的回應形狀，再比對 `CronJob` 的解碼。",
+            "display_reasoning": "使用者說例程列表是空的。先確認是網路錯誤還是解碼錯誤：讀後端 router 的回應，再看 Swift 模型的欄位型別。",
+            "tool_calls": [
+                {"id": "call-1", "name": "read_file", "arguments": {"path": "hermes_cli/web_routers/cron.py"}},
+                {"id": "call-2", "name": "terminal", "arguments": {"command": "curl -s localhost:49272/api/cron/jobs | head -c 200"}},
+            ],
+            "timestamp": ago(minutes=39),
+        },
+        {
+            "id": f"{sid}-m3",
+            "role": "tool",
+            "tool_call_id": "call-2",
+            "tool_name": "terminal",
+            "text": '{"stdout": "{\\"detail\\":\\"Unauthorized\\"}", "stderr": "", "exit_code": 1, "duration_s": 0.12}',
+            "timestamp": ago(minutes=39),
+        },
+        {
+            "id": f"{sid}-m4",
+            "role": "assistant",
+            "text": (
+                "找到原因了。閘道器的 `deliver` 是字串、`schedule` 是物件，"
+                "而 `CronJob` 把它們宣告成 `Bool?` 與 `String?`，所以每一筆都在解碼時失敗。\n\n"
+                "```swift\n"
+                "struct CronJob: Codable {\n"
+                "    var deliver: String?\n"
+                "    var schedule: String?\n"
+                "}\n"
+                "```\n\n"
+                "我改成用寬鬆字典解讀，兩種形狀都吃得到。"
+            ),
+            "timestamp": ago(minutes=38),
+        },
+        {
+            "id": f"{sid}-m5",
+            "role": "user",
+            "text": "好，那設定分頁的 13 個畫面也一起補上。",
+            "timestamp": ago(minutes=20),
+        },
+        {
+            "id": f"{sid}-m6",
+            "role": "assistant",
+            "text": "已經分派給設定 worker，目前在讀 `docs/inventory/settings.md`。完成後我會回報建置結果。",
+            "timestamp": ago(minutes=19),
+        },
+    ]
+    return base
+
+
+def seed_messages():
+    for row in STATE["sessions"]:
+        STATE["messages"][row["id"]] = transcript_for(row["id"])
+
+
+seed_messages()
+
+# --------------------------------------------------------------------------- auth
+
+import base64
+import hashlib
+
+PENDING = {}   # broker -> {challenge, redirect, state}
+ISSUED = {}    # code -> {challenge, redirect, state}
+TOKENS = set() # live access tokens
+TICKETS = set()
+
+
+def s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+CURRENT_HANDLER = None
+
+
+def bearer_ok(handler) -> bool:
+    if not AUTH_ON:
+        return True
+    if handler is None:
+        return False
+    header = handler.headers.get("Authorization") or ""
+    if not header.startswith("Bearer "):
+        return False
+    return header[7:].strip() in TOKENS
+
+
+def r_native_authorize(m, q, body):
+    challenge = q.get("code_challenge", [""])[0]
+    method = q.get("code_challenge_method", [""])[0]
+    redirect = q.get("redirect_uri", [""])[0]
+    state = q.get("state", [""])[0]
+    if method.upper() != "S256" or not challenge:
+        return 400, {"detail": "PKCE S256 challenge required"}
+    if not redirect.startswith("http://127.0.0.1:"):
+        return 400, {"detail": "redirect_uri must be a loopback URL"}
+    broker = uuid.uuid4().hex
+    PENDING[broker] = {"challenge": challenge, "redirect": redirect, "state": state}
+    return 302, {"Location": f"/login?broker={broker}"}
+
+
+def r_login_page(m, q, body):
+    broker = q.get("broker", [""])[0]
+    html = (
+        "<!doctype html><html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<body style='font:16px -apple-system;padding:40px 24px'>"
+        "<h2>Hermes 登入</h2>"
+        f"<form method='post' action='/auth/login?broker={broker}'>"
+        "<p><input name='username' placeholder='帳號' style='width:100%;padding:12px;font-size:16px'></p>"
+        "<p><input name='password' type='password' placeholder='密碼' style='width:100%;padding:12px;font-size:16px'></p>"
+        "<p><button style='width:100%;padding:14px;font-size:16px'>登入</button></p>"
+        "</form></body></html>"
+    )
+    return 200, html.encode("utf-8")
+
+
+def r_password_login(m, q, body):
+    broker = q.get("broker", [""])[0]
+    pending = PENDING.pop(broker, None)
+    if pending is None:
+        return 400, {"detail": "unknown or expired sign-in"}
+    code = uuid.uuid4().hex
+    ISSUED[code] = pending
+    sep = "&" if "?" in pending["redirect"] else "?"
+    return 302, {"Location": f"{pending['redirect']}{sep}code={code}&state={pending['state']}"}
+
+
+def r_native_token(m, q, body):
+    body = body or {}
+    code = body.get("code") or ""
+    verifier = body.get("code_verifier") or ""
+    issued = ISSUED.pop(code, None)
+    if issued is None or s256(verifier) != issued["challenge"]:
+        return 400, {"detail": "Invalid or expired authorization code."}
+    access = uuid.uuid4().hex
+    TOKENS.add(access)
+    return 200, {
+        "access_token": access,
+        "refresh_token": "rt-" + uuid.uuid4().hex,
+        "token_type": "Bearer",
+        "expires_at": time.time() + 3600,
+        "provider": "basic",
+        "user_id": "u-demo",
+    }
+
+
+def r_native_refresh(m, q, body):
+    body = body or {}
+    if not body.get("refresh_token"):
+        return 400, {"detail": "refresh_token required"}
+    access = uuid.uuid4().hex
+    TOKENS.add(access)
+    return 200, {
+        "access_token": access,
+        "refresh_token": "rt-" + uuid.uuid4().hex,
+        "token_type": "Bearer",
+        "expires_at": time.time() + 3600,
+        "provider": "basic",
+        "user_id": "u-demo",
+    }
+
+
+def r_ws_ticket(m, q, body):
+    if not bearer_ok(CURRENT_HANDLER):
+        return 401, {"detail": "Unauthorized"}
+    ticket = uuid.uuid4().hex
+    TICKETS.add(ticket)
+    return 200, {"ticket": ticket, "ttl_seconds": 30}
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def find_session(sid):
+    for row in STATE["sessions"]:
+        if row["id"] == sid:
+            return row
+    return None
+
+
+def ok(**extra):
+    payload = {"ok": True}
+    payload.update(extra)
+    return 200, payload
+
+
+def review_scope(scope):
+    return STATE["review_files"].get(scope or "uncommitted", [])
+
+
+def diff_for(path):
+    return (
+        f"--- a/{path}\n"
+        f"+++ b/{path}\n"
+        "@@ -351,7 +351,7 @@ struct CronJob: Codable, Identifiable, Hashable {\n"
+        "-    var deliver: Bool?\n"
+        "+    var deliver: String?\n"
+        "     var schedule: String?\n"
+        "+    var scheduleKind: String?\n"
+        "     var enabled: Bool?\n"
+    )
+
+
+# --------------------------------------------------------------------------- late additions
+
+PLUGINS = [
+    {"name": "kanban", "key": "kanban", "version": "1.4.2", "description": "把對話變成看板卡片", "source": "bundled", "status": "enabled", "portable": False, "has_desktop_half": True, "catalog_name": "kanban", "catalog_tier": "official", "update_available": False, "tools": ["kanban.run"]},
+    {"name": "radio", "key": "radio", "version": "0.9.1", "description": "狀態列的電台播放", "source": "bundled", "status": "disabled", "portable": False, "has_desktop_half": False, "catalog_name": "radio", "catalog_tier": "official", "update_available": True, "update_target": "1.0.0", "tools": []},
+    {"name": "hello-runtime", "key": "hello-runtime", "version": "2.0.0", "description": "在設定裡示範外掛設定頁", "source": "hub", "status": "enabled", "portable": True, "has_desktop_half": True, "catalog_name": "hello-runtime", "catalog_tier": "community", "update_available": False, "tools": []},
+]
+
+CONNECTOR_CATALOG = [
+    {"slug": "github", "name": "GitHub", "description": "議題、PR 與程式碼", "category": "開發"},
+    {"slug": "slack", "name": "Slack", "description": "頻道訊息與通知", "category": "通訊"},
+    {"slug": "notion", "name": "Notion", "description": "頁面與資料庫", "category": "文件"},
+    {"slug": "gmail", "name": "Gmail", "description": "讀取與寄送郵件", "category": "郵件"},
+]
+
+CONNECTOR_LIST = [
+    {"connector": "github", "enabled": True, "connected": True, "connection_status": "connected", "status_reason": None, "gateway_disabled_tools": []},
+    {"connector": "notion", "enabled": True, "connected": False, "connection_status": "expired", "status_reason": "存取權杖已過期", "gateway_disabled_tools": ["create_page"]},
+    {"connector": "slack", "enabled": False, "connected": False, "connection_status": "off", "status_reason": None, "gateway_disabled_tools": []},
+]
+
+CONNECTOR_ACCOUNTS = [
+    {"connection_id": "conn-1", "connector": "github", "status": "connected", "label": "wai@example.com", "alias": "個人", "active": True, "disabled": False, "created_at": ago(days=20)},
+    {"connection_id": "conn-2", "connector": "notion", "status": "expired", "status_reason": "需要重新驗證", "label": "wai@example.com", "active": True, "disabled": False, "created_at": ago(days=40)},
+]
+
+CONNECTOR_TOOLS = {
+    "github": [
+        {"slug": "create_issue", "name": "建立議題", "description": "在儲存庫建立一個議題", "facet": "issues", "categories": ["write"], "no_auth": False, "deprecated": False},
+        {"slug": "list_prs", "name": "列出 PR", "description": "列出開啟中的 pull request", "facet": "pulls", "categories": ["read"], "no_auth": False, "deprecated": False},
+        {"slug": "merge_pr", "name": "合併 PR", "description": "合併一個 pull request", "facet": "pulls", "categories": ["write"], "no_auth": False, "deprecated": False},
+    ],
+    "notion": [
+        {"slug": "search", "name": "搜尋", "description": "搜尋頁面與資料庫", "facet": "search", "categories": ["read"], "no_auth": False, "deprecated": False},
+        {"slug": "create_page", "name": "建立頁面", "description": "新增一個頁面", "facet": "pages", "categories": ["write"], "no_auth": False, "deprecated": False},
+    ],
+    "slack": [
+        {"slug": "post_message", "name": "發送訊息", "description": "在頻道發送一則訊息", "facet": "chat", "categories": ["write"], "no_auth": False, "deprecated": False},
+        {"slug": "list_channels", "name": "列出頻道", "description": "列出工作區的頻道", "facet": "channels", "categories": ["read"], "no_auth": False, "deprecated": False},
+    ],
+}
+
+
+def r_usage(m, q, body):
+    days = int(q.get("days", ["30"])[0])
+    return 200, {
+        "period_days": days,
+        "totals": {
+            "input_tokens": 4_812_300,
+            "output_tokens": 391_240,
+            "reasoning_tokens": 88_120,
+            "cache_read_tokens": 3_120_000,
+            "api_calls": 1_284,
+            "sessions": 96,
+            "actual_cost": 31.42,
+            "estimated_cost": 31.9,
+        },
+        "by_model": [
+            {"model": "claude-sonnet-4-5", "provider": "anthropic", "input_tokens": 3_920_000, "output_tokens": 310_000, "api_calls": 1_012, "sessions": 74, "cost": 24.8},
+            {"model": "gpt-5", "provider": "openai", "input_tokens": 612_300, "output_tokens": 58_240, "api_calls": 198, "sessions": 15, "cost": 5.1},
+            {"model": "claude-haiku-4-5", "provider": "anthropic", "input_tokens": 280_000, "output_tokens": 23_000, "api_calls": 74, "sessions": 7, "cost": 1.52},
+        ],
+        "daily": [
+            {"day": (NOW - timedelta(days=offset)).strftime("%Y-%m-%d"), "input_tokens": 120_000 + offset * 3_000, "output_tokens": 9_000 + offset * 400, "api_calls": 32 + offset, "cost": round(0.9 + offset * 0.05, 2)}
+            for offset in range(6, -1, -1)
+        ],
+        "tools": [
+            {"tool": "read_file", "count": 812, "percentage": 0.41},
+            {"tool": "terminal", "count": 431, "percentage": 0.22},
+            {"tool": "write_file", "count": 298, "percentage": 0.15},
+            {"tool": "web_search", "count": 187, "percentage": 0.09},
+            {"tool": "memory_search", "count": 96, "percentage": 0.05},
+        ],
+    }
+
+
+def r_config_defaults(m, q, body):
+    return 200, {
+        "agent.reasoning_effort": "medium",
+        "display.show_reasoning": True,
+        "voice.max_recording_seconds": 120,
+        "terminal.cwd": "",
+    }
+
+
+def r_cron_blueprints(m, q, body):
+    return 200, {"blueprints": [
+        {
+            "key": "morning-digest",
+            "title": "晨間摘要",
+            "details": "每天早上整理各專案的未提交變更與待辦。",
+            "category": "生產力",
+            "tags": ["摘要", "每日"],
+            "fields": [
+                {"name": "schedule", "kind": "text", "label": "排程", "default_value": "0 8 * * *", "options": [], "optional": False, "strict": False, "help": "cron 或自然語言，例如「每天 8 點」"},
+                {"name": "deliver", "kind": "enum", "label": "傳送到", "default_value": "origin", "options": ["origin", "local", "telegram"], "optional": False, "strict": True, "help": "結果要送到哪裡"},
+            ],
+            "prefill": {"name": "晨間摘要", "prompt": "整理昨天各專案的未提交變更，列出需要我處理的事項。", "schedule": "0 8 * * *", "deliver": "origin", "skills": ["code-review"]},
+        },
+        {
+            "key": "release-notes",
+            "title": "版本說明",
+            "details": "從合併記錄產生版本說明草稿。",
+            "category": "開發",
+            "tags": ["文件", "每週"],
+            "fields": [
+                {"name": "schedule", "kind": "text", "label": "排程", "default_value": "0 9 * * 1", "options": [], "optional": False, "strict": False, "help": "cron 或自然語言"},
+                {"name": "deliver", "kind": "enum", "label": "傳送到", "default_value": "local", "options": ["origin", "local", "telegram"], "optional": False, "strict": True, "help": "結果要送到哪裡"},
+            ],
+            "prefill": {"name": "版本說明", "prompt": "根據本週的合併記錄產生版本說明草稿。", "schedule": "0 9 * * 1", "deliver": "local", "skills": ["release-notes"]},
+        },
+    ]}
+
+
+def r_cron_blueprint_instantiate(m, q, body):
+    body = body or {}
+    values = body.get("values") or {}
+    return r_cron_create(m, q, {
+        "name": values.get("name") or body.get("key") or "新例程",
+        "prompt": values.get("prompt") or "（由範本建立）",
+        "schedule": values.get("schedule") or "0 9 * * *",
+        "deliver": values.get("deliver") or "origin",
+        "skills": values.get("skills") or [],
+    })
+
+
+def r_cron_delivery_targets(m, q, body):
+    return 200, {"targets": [
+        {"id": "origin", "name": "這個對話", "home_env_var": None, "home_target_set": True},
+        {"id": "local", "name": "僅儲存在本機", "home_env_var": None, "home_target_set": True},
+        {"id": "telegram", "name": "Telegram", "home_env_var": "TELEGRAM_HOME_CHANNEL", "home_target_set": True},
+        {"id": "discord", "name": "Discord", "home_env_var": "DISCORD_HOME_CHANNEL", "home_target_set": False},
+    ]}
+
+
+def r_curator_paused(m, q, body):
+    paused = bool((body or {}).get("paused"))
+    STATE["curator"]["paused"] = paused
+    return ok(paused=paused)
+
+
+def r_curator_run(m, q, body):
+    return 200, {"name": "curator", "ok": True, "pid": 4310, "already_running": False}
+
+
+def r_delegation_backend(m, q, body):
+    return ok(backend=(body or {}).get("backend") or "builtin")
+
+
+def r_delegation_ok(m, q, body):
+    return ok()
+
+
+def r_desktop_plugins_root(m, q, body):
+    return 200, {"root": "/Users/you/.hermes/desktop-plugins"}
+
+
+def r_desktop_plugins_list(m, q, body):
+    path = q.get("path", [""])[0]
+    return 200, {"entries": [
+        {"name": "kanban", "path": f"{path}/kanban", "is_directory": True},
+        {"name": "hello-runtime", "path": f"{path}/hello-runtime", "is_directory": True},
+        {"name": "README.md", "path": f"{path}/README.md", "is_directory": False},
+    ]}
+
+
+def r_env_reveal(m, q, body):
+    key = (body or {}).get("key")
+    row = STATE["env"].get(key)
+    if not row:
+        return 404, {"detail": "Unknown env var"}
+    return 200, {"key": key, "value": "sk-live-" + (key or "").lower().replace("_", "-")}
+
+
+def r_gateway_restart(m, q, body):
+    return 200, {"name": "gateway-restart", "ok": True, "pid": 4311, "already_running": False}
+
+
+def r_memory_provider(m, q, body):
+    name = (body or {}).get("provider") or "builtin"
+    STATE["memory"]["active"] = name
+    return ok(active=name)
+
+
+def r_memory_provider_config(m, q, body):
+    name = unquote(m.group("name"))
+    if name != "hindsight":
+        return 404, {"detail": "這個記憶提供者沒有可設定的欄位"}
+    return 200, {
+        "name": name,
+        "label": "Hindsight",
+        "docs_url": "https://example.com/hindsight",
+        "fields": [
+            {"key": "api_key", "label": "API 金鑰", "kind": "secret", "description": "Hindsight 服務的金鑰", "is_set": False, "value": None, "group": "連線", "inline": False},
+            {"key": "base_url", "label": "服務位址", "kind": "text", "description": "Hindsight 端點", "is_set": True, "value": "https://hindsight.example.com", "group": "連線", "inline": False},
+            {"key": "mode", "label": "模式", "kind": "select", "description": "寫入策略", "is_set": True, "value": "balanced", "group": "行為", "inline": True,
+             "options": [{"value": "fast", "label": "快速", "description": "只寫入明確的事實"}, {"value": "balanced", "label": "平衡", "description": "預設"}, {"value": "deep", "label": "深入", "description": "每則訊息都推論"}]},
+        ],
+    }
+
+
+def r_memory_reset(m, q, body):
+    target = (body or {}).get("target") or "all"
+    return 200, {"ok": True, "deleted": [f"memories/{target}-1.json", f"memories/{target}-2.json"]}
+
+
+def r_platform(m, q, body):
+    pid = unquote(m.group("id"))
+    for platform in STATE["platforms"]:
+        if platform["id"] == pid:
+            if body:
+                for key in ("enabled", "home_channel"):
+                    if key in body:
+                        platform[key] = body[key]
+                return ok(id=pid)
+            return 200, platform
+    return 404, {"detail": "Unknown platform"}
+
+
+def r_platform_test(m, q, body):
+    pid = unquote(m.group("id"))
+    for platform in STATE["platforms"]:
+        if platform["id"] == pid:
+            if not platform.get("configured"):
+                return 200, {"ok": False, "message": "尚未設定權杖", "state": "not_configured"}
+            platform["state"] = "connected"
+            platform["gateway_running"] = True
+            platform["error_code"] = None
+            platform["error_message"] = None
+            return 200, {"ok": True, "message": "連線正常，已收到測試訊息", "state": "connected"}
+    return 404, {"detail": "Unknown platform"}
+
+
+def r_relay_links(m, q, body):
+    return 200, {"platforms": [
+        {"platform": "telegram", "bot_url": "https://t.me/hermes_demo_bot", "accounts": [
+            {"platform_user_id": "1001", "display_name": "Wai", "handle": "@wai"},
+            {"platform_user_id": "1002", "display_name": "Deploy Bot", "handle": "@deploy"},
+        ]},
+        {"platform": "discord", "bot_url": "https://discord.com/oauth2/authorize?client_id=demo", "accounts": []},
+    ]}
+
+
+def r_relay_link(m, q, body):
+    platform = unquote(m.group("platform"))
+    return 200, {"platform": platform, "code": "LINK-4821", "command": f"/link LINK-4821", "bot_url": f"https://t.me/hermes_demo_bot", "expires_at": ahead(minutes=15)}
+
+
+def r_relay_link_state(m, q, body):
+    return 200, {"state": "pending", "reason": None}
+
+
+def r_relay_account_delete(m, q, body):
+    return ok()
+
+
+def r_pairing(m, q, body):
+    return 200, {
+        "pending": [
+            {"platform": "telegram", "user_id": "2001", "user_name": "Alex", "request_id": "req-2001", "age_minutes": 12},
+            {"platform": "discord", "user_id": "3001", "user_name": "Sam", "request_id": "req-3001", "age_minutes": 48},
+        ],
+        "approved": [
+            {"platform": "telegram", "user_id": "1001", "user_name": "Wai", "request_id": None, "age_minutes": None},
+        ],
+    }
+
+
+def r_pairing_ok(m, q, body):
+    return ok()
+
+
+def r_webhook_enable(m, q, body):
+    STATE["webhooks"]["enabled"] = True
+    return 200, {"ok": True, "enabled": True, "needs_restart": False, "platform": None, "restart_error": None}
+
+
+def r_webhook_create(m, q, body):
+    body = body or {}
+    name = body.get("name") or f"webhook-{uuid.uuid4().hex[:6]}"
+    route = {
+        "name": name,
+        "details": body.get("details") or body.get("description") or "",
+        "events": body.get("events") or ["push"],
+        "skills": body.get("skills") or [],
+        "deliver": body.get("deliver") or "origin",
+        "deliver_only": bool(body.get("deliver_only")),
+        "prompt": body.get("prompt") or "",
+        "signature": body.get("signature"),
+        "url": f"{STATE['webhooks']['base_url']}/{name}",
+        "enabled": True,
+        "secret_set": True,
+        "id": f"wh-{uuid.uuid4().hex[:6]}",
+        "path": f"/{name}",
+        "platform": body.get("platform") or "custom",
+    }
+    STATE["webhooks"]["subscriptions"].append(route)
+    return 200, {"route": route, "secret": "whsec_" + uuid.uuid4().hex}
+
+
+def r_webhook_delete(m, q, body):
+    name = unquote(m.group("name"))
+    rows = STATE["webhooks"]["subscriptions"]
+    STATE["webhooks"]["subscriptions"] = [r for r in rows if r.get("name") != name]
+    return ok()
+
+
+def r_webhook_enabled(m, q, body):
+    name = unquote(m.group("name"))
+    for route in STATE["webhooks"]["subscriptions"]:
+        if route.get("name") == name:
+            route["enabled"] = bool((body or {}).get("enabled"))
+            return ok(name=name, enabled=route["enabled"])
+    return 404, {"detail": "Unknown webhook"}
+
+
+def r_custom_endpoints(m, q, body):
+    endpoints = [
+        {"id": "ep-local", "name": "本機 Ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:32b", "models": ["qwen3:32b", "llama4:16b"], "api_mode": "openai", "context_length": 32768, "discover_models": True, "has_api_key": False, "api_key_preview": None, "is_current": False, "source": "user"},
+        {"id": "ep-proxy", "name": "公司代理", "base_url": "https://llm.example.com/v1", "model": "gpt-5", "models": ["gpt-5"], "api_mode": "openai", "context_length": 128000, "discover_models": False, "has_api_key": True, "api_key_preview": "sk-…7c1d", "is_current": False, "source": "user"},
+    ]
+    return 200, {"endpoints": endpoints, "current": {"provider": STATE["model"]["provider"], "model": STATE["model"]["model"], "base_url": None}}
+
+
+def r_custom_endpoint_validate(m, q, body):
+    return 200, {"ok": True, "reachable": True, "message": "端點可用，已找到 2 個模型", "models": ["qwen3:32b", "llama4:16b"], "resolved_base_url": (body or {}).get("base_url") or "http://127.0.0.1:11434/v1"}
+
+
+def r_oauth_start(m, q, body):
+    return 200, {"flow": "device_code", "session_id": "sess-oauth-1", "user_code": "WXYZ-1234", "verification_url": "https://nousresearch.com/device", "expires_in": 600, "poll_interval": 5}
+
+
+def r_oauth_submit(m, q, body):
+    return 200, {"ok": True, "status": "connected", "account_email": "wai@example.com", "message": "已連結"}
+
+
+def r_oauth_poll(m, q, body):
+    return 200, {"status": "pending", "session_id": "sess-oauth-1", "retryable": True}
+
+
+def r_terminal_backends(m, q, body):
+    return 200, {
+        "active": "local",
+        "backends": [
+            {"name": "local", "label": "本機", "description": "在這台機器上直接執行", "active": True, "status": "ready", "detail": None},
+            {"name": "docker", "label": "Docker", "description": "在容器內執行", "active": False, "status": "unavailable", "detail": "找不到 docker 執行檔"},
+            {"name": "daytona", "label": "Daytona", "description": "雲端沙箱", "active": False, "status": "not_configured", "detail": "尚未設定 DAYTONA_API_KEY"},
+        ],
+    }
+
+
+def r_terminal_backend(m, q, body):
+    return ok(backend=(body or {}).get("backend") or "local")
+
+
+def r_skill_lock(m, q, body):
+    body = body or {}
+    for skill in STATE["skills"]:
+        if skill["name"] == body.get("name"):
+            skill["locked"] = bool(body.get("locked"))
+            return ok(name=skill["name"], locked=skill["locked"])
+    return 404, {"detail": "Skill not found"}
+
+
+def r_skill_hub_updates(m, q, body):
+    return 200, {"updates": [
+        {"name": "release-notes", "identifier": "nous/release-notes", "source": "hub"},
+        {"name": "ui-audit", "identifier": "community/ui-audit", "source": "hub"},
+    ]}
+
+
+def r_skill_hub_action(m, q, body):
+    body = body or {}
+    return ok(name=body.get("identifier") or body.get("name"), pid=4312)
+
+
+def r_mcp_oauth_flow(m, q, body):
+    name = unquote(m.group("name")) if m.groupdict().get("name") else "github"
+    return 200, {"flow_id": "flow-1", "server_name": name, "status": "pending", "authorization_url": "https://mcp.example.com/oauth/authorize?flow=flow-1", "error": None}
+
+
+def r_mcp_test(m, q, body):
+    name = unquote(m.group("name"))
+    return 200, {"ok": True, "error": None, "tools": [{"name": "create_issue", "description": "建立議題"}, {"name": "list_prs", "description": "列出 PR"}], "prompts": 0, "resources": 0}
+
+
+def r_mcp_tools(m, q, body):
+    return 200, {"tools": [{"name": "create_issue", "description": "建立議題", "enabled": True}, {"name": "list_prs", "description": "列出 PR", "enabled": True}]}
+
+
+def r_mcp_server_update(m, q, body):
+    return ok()
+
+
+# --------------------------------------------------------------------------- routes
+
+
+def r_status(m, q, body):
+    return 200, {
+        "version": "0.23.1",
+        "release_date": "2026.9.24",
+        "config_version": 53,
+        "hermes_home": "/Users/you/.hermes",
+        "active_sessions": 1,
+        "gateway_running": True,
+        "gateway_state": "running",
+        "gateway_shared_with": ["default"],
+        "gateway_updated_at": ago(hours=9),
+        "auth_required": AUTH_ON,
+        "auth_providers": ["basic"] if AUTH_ON else [],
+        "auth_flows": ["cookie", "native_pkce"] if AUTH_ON else [],
+        "overall": "ok",
+    }
+
+
+def r_web_access(m, q, body):
+    return 200, {
+        "enabled": True,
+        "gateway": {"state": "serving", "url": f"http://127.0.0.1:{PORT}", "reason": None},
+        "lan_address": "192.168.1.24",
+        "port": PORT,
+        "mode": "lan",
+        "public_url": None,
+        "nous_signed_in": True,
+    }
+
+
+def r_sessions(m, q, body):
+    archived = (q.get("archived", ["exclude"])[0] or "exclude").lower()
+    rows = list(STATE["sessions"])
+    if archived == "exclude":
+        rows = [r for r in rows if not r.get("archived")]
+    elif archived == "only":
+        rows = [r for r in rows if r.get("archived")]
+    rows.sort(key=lambda r: r["last_active"], reverse=True)
+    limit = int(q.get("limit", ["40"])[0])
+    offset = int(q.get("offset", ["0"])[0])
+    page = rows[offset:offset + limit]
+    return 200, {
+        "sessions": page,
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "profile_totals": {"default": len(rows)},
+    }
+
+
+def r_sidebar(m, q, body):
+    rows = [r for r in STATE["sessions"] if not r.get("archived")]
+    rows.sort(key=lambda r: r["last_active"], reverse=True)
+    return 200, {
+        "recents": {"sessions": [r for r in rows if not r.get("scheduler_owned") and r.get("source") != "messaging"], "failed": False, "retry": False},
+        "cron": {"sessions": [r for r in rows if r.get("scheduler_owned")], "failed": False, "retry": False},
+        "messaging": {"sessions": [r for r in rows if r.get("source") == "messaging"], "failed": False, "retry": False},
+    }
+
+
+def r_session(m, q, body):
+    row = find_session(m.group("id"))
+    if not row:
+        return 404, {"detail": "Session not found"}
+    return 200, row
+
+
+def r_session_messages(m, q, body):
+    sid = m.group("id")
+    if not find_session(sid):
+        return 404, {"detail": "Session not found"}
+    return 200, {"session_id": sid, "messages": STATE["messages"].get(sid, []), "profile": "default"}
+
+
+def r_session_search(m, q, body):
+    needle = (q.get("q", [""])[0] or "").lower()
+    results = []
+    for row in STATE["sessions"]:
+        haystack = " ".join([row.get("title") or "", row.get("preview") or ""]).lower()
+        if needle and needle in haystack:
+            results.append({
+                "session_id": row["id"],
+                "snippet": row.get("preview"),
+                "model": row.get("model"),
+                "role": "assistant",
+                "source": row.get("source"),
+                "session_started": row.get("started_at"),
+                "last_active": row.get("last_active"),
+                "archived": row.get("archived"),
+                "title": row.get("title"),
+            })
+    return 200, {"results": results}
+
+
+def r_session_patch(m, q, body):
+    row = find_session(m.group("id"))
+    if not row:
+        return 404, {"detail": "Session not found"}
+    body = body or {}
+    for key in ("title", "pinned", "archived", "hidden", "unread"):
+        if key in body:
+            row[key] = body[key]
+    return ok()
+
+
+def r_session_delete(m, q, body):
+    sid = m.group("id")
+    with LOCK:
+        STATE["sessions"] = [r for r in STATE["sessions"] if r["id"] != sid]
+        STATE["messages"].pop(sid, None)
+    return ok(deleted=1)
+
+
+def r_model_info(m, q, body):
+    return 200, {
+        "model": STATE["model"]["model"],
+        "provider": STATE["model"]["provider"],
+        "auto_context_length": 200_000,
+        "config_context_length": None,
+        "effective_context_length": 200_000,
+    }
+
+
+def r_model_options(m, q, body):
+    return 200, {
+        "model": STATE["model"]["model"],
+        "provider": STATE["model"]["provider"],
+        "providers": [
+            {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], "total_models": 3, "is_current": True, "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "ANTHROPIC_API_KEY", "featured_models": ["claude-sonnet-4-5"]},
+            {"slug": "openai", "name": "OpenAI", "models": ["gpt-5", "gpt-5-mini", "o4"], "total_models": 3, "is_current": False, "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "OPENAI_API_KEY", "featured_models": ["gpt-5"]},
+            {"slug": "nous", "name": "Nous", "models": ["hermes-4-70b", "hermes-4-14b"], "total_models": 2, "is_current": False, "source": "catalog", "auth_type": "oauth", "authenticated": False, "warning": "尚未登入 Nous 帳號", "free_tier": True},
+            {"slug": "ollama", "name": "Ollama（本機）", "models": ["qwen3:32b", "llama4:16b"], "total_models": 2, "is_current": False, "source": "local", "auth_type": "none", "authenticated": True, "api_url": "http://127.0.0.1:11434"},
+        ],
+    }
+
+
+def r_model_set(m, q, body):
+    body = body or {}
+    if body.get("model"):
+        STATE["model"] = {"provider": body.get("provider") or STATE["model"]["provider"], "model": body["model"]}
+    return ok(**STATE["model"])
+
+
+def r_skills(m, q, body):
+    return 200, STATE["skills"]
+
+
+def r_skill_content(m, q, body):
+    name = q.get("name", [""])[0]
+    skill = next((s for s in STATE["skills"] if s["name"] == name), None)
+    if not skill:
+        return 404, {"detail": f"Skill '{name}' not found"}
+    content = (
+        f"---\nname: {name}\ndescription: {skill.get('description') or ''}\n"
+        f"category: {skill.get('category') or ''}\n---\n\n"
+        f"# {name}\n\n{skill.get('description') or ''}\n\n"
+        "## 步驟\n\n1. 先讀懂目標與限制\n2. 產生具體、可驗證的結果\n3. 回報你做了什麼與沒做什麼\n"
+    )
+    return 200, {"name": name, "content": content, "path": f"/Users/you/.hermes/skills/{name}/SKILL.md"}
+
+
+def r_skill_toggle(m, q, body):
+    body = body or {}
+    for skill in STATE["skills"]:
+        if skill["name"] == body.get("name"):
+            if skill.get("locked"):
+                return 409, {"detail": "這個技能是內建且鎖定的，無法停用"}
+            skill["enabled"] = bool(body.get("enabled"))
+            return ok(name=skill["name"], enabled=skill["enabled"])
+    return 404, {"detail": "Skill not found"}
+
+
+def r_toolsets(m, q, body):
+    return 200, STATE["toolsets"]
+
+
+def r_toolset_put(m, q, body):
+    name = unquote(m.group("name"))
+    body = body or {}
+    for toolset in STATE["toolsets"]:
+        if toolset["name"] == name:
+            toolset["enabled"] = bool(body.get("enabled"))
+            return ok(name=name, enabled=toolset["enabled"])
+    return 404, {"detail": "Toolset not found"}
+
+
+def r_mcp_servers(m, q, body):
+    return 200, {"servers": STATE["mcp_servers"]}
+
+
+def r_mcp_enabled(m, q, body):
+    name = unquote(m.group("name"))
+    body = body or {}
+    for server in STATE["mcp_servers"]:
+        if server["name"] == name:
+            server["enabled"] = bool(body.get("enabled"))
+            return ok(name=name, enabled=server["enabled"])
+    return 404, {"detail": "MCP server not found"}
+
+
+def r_profiles(m, q, body):
+    return 200, {"profiles": STATE["profiles"]}
+
+
+def r_soul_get(m, q, body):
+    name = unquote(m.group("name"))
+    content = STATE["souls"].get(name)
+    if content is None:
+        return 404, {"detail": "Profile not found"}
+    return 200, {"content": content, "exists": True}
+
+
+def r_soul_put(m, q, body):
+    name = unquote(m.group("name"))
+    if name not in STATE["souls"]:
+        return 404, {"detail": "Profile not found"}
+    STATE["souls"][name] = (body or {}).get("content") or ""
+    return ok()
+
+
+def r_cron_jobs(m, q, body):
+    return 200, STATE["cron_jobs"]
+
+
+def r_cron_job(m, q, body):
+    job = next((j for j in STATE["cron_jobs"] if j["id"] == unquote(m.group("id"))), None)
+    if not job:
+        return 404, {"detail": "Job not found"}
+    return 200, job
+
+
+def r_cron_create(m, q, body):
+    body = body or {}
+    job = {
+        "id": f"job-{uuid.uuid4().hex[:8]}",
+        "name": body.get("name") or "新例程",
+        "prompt": body.get("prompt") or "",
+        "schedule": {"kind": "cron", "expr": body.get("schedule") or "0 9 * * *", "display": body.get("schedule") or "0 9 * * *"},
+        "schedule_display": body.get("schedule") or "0 9 * * *",
+        "enabled": True,
+        "deliver": body.get("deliver") or "origin",
+        "model": body.get("model"),
+        "provider": body.get("provider"),
+        "skills": body.get("skills") or [],
+        "script": body.get("script"),
+        "no_agent": bool(body.get("no_agent")),
+        "profile": body.get("profile") or "default",
+        "state": "scheduled",
+        "repeat": {"times": None, "completed": 0},
+        "catch_up": bool(body.get("catch_up")),
+        "context_from": body.get("context_from") or [],
+        "last_run_at": None,
+        "last_status": None,
+        "last_error": None,
+        "last_delivery_error": None,
+        "last_run_silent": False,
+        "failure_streak": 0,
+        "next_run_at": ahead(hours=12),
+        "latest_execution": None,
+        "created_at": iso(NOW),
+    }
+    with LOCK:
+        STATE["cron_jobs"].append(job)
+    return 200, job
+
+
+def r_cron_update(m, q, body):
+    job = next((j for j in STATE["cron_jobs"] if j["id"] == unquote(m.group("id"))), None)
+    if not job:
+        return 404, {"detail": "Job not found"}
+    body = body or {}
+    for key in ("name", "prompt", "deliver", "model", "provider", "skills", "script", "no_agent", "profile", "catch_up", "context_from"):
+        if key in body:
+            job[key] = body[key]
+    if "schedule" in body:
+        value = body["schedule"]
+        if isinstance(value, str):
+            job["schedule"] = {"kind": "cron", "expr": value, "display": value}
+            job["schedule_display"] = value
+        elif isinstance(value, dict):
+            job["schedule"] = value
+            job["schedule_display"] = value.get("display") or job.get("schedule_display")
+    if "enabled" in body:
+        job["enabled"] = bool(body["enabled"])
+        job["state"] = "scheduled" if job["enabled"] else "paused"
+    return 200, job
+
+
+def r_cron_delete(m, q, body):
+    jid = unquote(m.group("id"))
+    with LOCK:
+        before = len(STATE["cron_jobs"])
+        STATE["cron_jobs"] = [j for j in STATE["cron_jobs"] if j["id"] != jid]
+    if len(STATE["cron_jobs"]) == before:
+        return 404, {"detail": "Job not found"}
+    return ok(deleted=1)
+
+
+def r_cron_runs(m, q, body):
+    jid = unquote(m.group("id"))
+    job = next((j for j in STATE["cron_jobs"] if j["id"] == jid), None)
+    if not job:
+        return 404, {"detail": "Job not found"}
+    runs = []
+    for index, (status, when) in enumerate([("success", ago(hours=3)), ("success", ago(days=1)), ("failed", ago(days=2))]):
+        sid = f"run-{jid}-{index}"
+        runs.append(make_session(
+            sid,
+            f"{job['name']}（執行記錄）",
+            f"例程「{job['name']}」的執行結果：{status}",
+            "/Users/you/Projects",
+            "main",
+            job.get("model") or "claude-sonnet-4-5",
+            job.get("provider") or "anthropic",
+            when,
+            scheduler_owned=True,
+            cron_execution_id=f"exec-{jid}-{index}",
+            source="cron",
+            message_count=6,
+            last_status=status,
+        ))
+    return 200, {"runs": runs, "limit": int(q.get("limit", ["20"])[0])}
+
+
+def r_cron_action(m, q, body):
+    jid = unquote(m.group("id"))
+    action = m.group("action")
+    job = next((j for j in STATE["cron_jobs"] if j["id"] == jid), None)
+    if not job:
+        return 404, {"detail": "Job not found"}
+    if action == "pause":
+        job["enabled"] = False
+        job["state"] = "paused"
+        job["next_run_at"] = None
+    elif action == "resume":
+        job["enabled"] = True
+        job["state"] = "scheduled"
+        job["next_run_at"] = ahead(hours=12)
+    elif action == "trigger":
+        job["last_run_at"] = iso(NOW)
+        job["last_status"] = "running"
+        job["state"] = "running"
+        job["latest_execution"] = {"id": f"exec-{uuid.uuid4().hex[:6]}", "status": "running", "delivery_outcome": None, "error": None, "claimed_at": iso(NOW)}
+    elif action == "cancel":
+        job["state"] = "scheduled"
+        job["last_status"] = "cancelled"
+        job["latest_execution"] = None
+    else:
+        return 404, {"detail": f"Unknown action '{action}'"}
+    return 200, job
+
+
+def r_platforms(m, q, body):
+    return 200, {"platforms": STATE["platforms"]}
+
+
+def r_webhooks(m, q, body):
+    return 200, STATE["webhooks"]
+
+
+def r_config_get(m, q, body):
+    return 200, STATE["config"]
+
+
+def r_config_put(m, q, body):
+    body = body or {}
+    for section, value in body.items():
+        if isinstance(value, dict) and isinstance(STATE["config"].get(section), dict):
+            STATE["config"][section].update(value)
+        else:
+            STATE["config"][section] = value
+    return ok()
+
+
+def r_env_get(m, q, body):
+    return 200, STATE["env"]
+
+
+def r_env_put(m, q, body):
+    body = body or {}
+    key = body.get("key")
+    if not key:
+        return 400, {"detail": "key is required"}
+    value = body.get("value") or ""
+    row = STATE["env"].setdefault(key, {"description": key, "category": "other", "is_password": False, "advanced": False, "tools": []})
+    row["is_set"] = bool(value)
+    row["redacted_value"] = (value[:4] + "…" + value[-2:]) if value and row.get("is_password") else (value or None)
+    return ok(key=key, is_set=row["is_set"])
+
+
+def r_memory(m, q, body):
+    return 200, {
+        "active": STATE["memory"]["active"],
+        "builtin_files": STATE["memory"]["builtin_files"],
+        "providers": [
+            {"name": "builtin", "description": "內建檔案記憶", "available": True, "configured": True, "status": "active"},
+            {"name": "hindsight", "description": "外部記憶服務", "available": True, "configured": False, "status": "not_configured"},
+        ],
+    }
+
+
+def r_curator(m, q, body):
+    return 200, STATE["curator"]
+
+
+def r_logs(m, q, body):
+    lines = [
+        "2026-12-04 14:02:11 INFO  gateway listening on 127.0.0.1:49272",
+        "2026-12-04 14:03:02 INFO  session.resume sess-ios-port generation=14",
+        "2026-12-04 14:03:04 INFO  prompt.submit accepted submission=9f2c",
+        "2026-12-04 14:03:19 WARN  tool terminal exceeded soft timeout (120s)",
+        "2026-12-04 14:04:01 ERROR cron job-backup failed: 磁碟空間不足",
+        "2026-12-04 14:05:27 INFO  message.complete sess-ios-port status=ok",
+    ]
+    level = (q.get("level", [None])[0] or "").upper()
+    if level:
+        lines = [line for line in lines if f" {level} " in line]
+    limit = int(q.get("lines", ["200"])[0])
+    return 200, {"file": "/Users/you/.hermes/logs/gateway.log", "lines": lines[-limit:]}
+
+
+def r_learning_graph(m, q, body):
+    return 200, {
+        "nodes": [
+            {"id": "n-hermes-ios", "label": "Hermes iOS 移植", "kind": "topic", "category": "project", "useCount": 18, "state": "active", "pinned": True, "timestamp": ago(days=1)},
+            {"id": "n-cronjob", "label": "CronJob 解碼", "kind": "fact", "category": "code", "useCount": 7, "state": "active", "pinned": False, "timestamp": ago(hours=2)},
+            {"id": "n-gateway-auth", "label": "閘道器認證", "kind": "fact", "category": "ops", "useCount": 5, "state": "active", "pinned": False, "timestamp": ago(hours=6)},
+            {"id": "n-design", "label": "Portal 配色", "kind": "topic", "category": "design", "useCount": 3, "state": "active", "pinned": False, "timestamp": ago(days=2)},
+            {"id": "n-user-pref", "label": "偏好：繁體中文", "kind": "preference", "category": "user", "useCount": 42, "state": "active", "pinned": True, "timestamp": ago(days=20)},
+        ],
+        "edges": [
+            {"source": "n-hermes-ios", "target": "n-cronjob", "weight": 0.9},
+            {"source": "n-hermes-ios", "target": "n-gateway-auth", "weight": 0.7},
+            {"source": "n-hermes-ios", "target": "n-design", "weight": 0.5},
+            {"source": "n-user-pref", "target": "n-hermes-ios", "weight": 0.3},
+        ],
+        "clusters": {"project": 1, "code": 1, "ops": 1, "design": 1, "user": 1},
+        "memory": [
+            {"source": "user", "title": "使用者偏好", "content": "回覆使用繁體中文；先讀檔案再下結論。", "fingerprint": "fp-user-pref", "timestamp": ago(days=20)},
+            {"source": "session", "title": "閘道器票證", "content": "原生票證是單次使用，每次請求都要重鑄。", "fingerprint": "fp-ticket", "timestamp": ago(hours=6)},
+        ],
+    }
+
+
+def r_learning_node(m, q, body):
+    node_id = q.get("id", q.get("node_id", [""]))[0]
+    content = {
+        "n-hermes-ios": "把 Hermes desktop 的設計與功能移植到 iOS，介面重新設計成符合 iOS 直覺。",
+        "n-cronjob": "後端 deliver 是字串、schedule 是物件，模型必須寬鬆解碼。",
+        "n-gateway-auth": "loopback 走原生票證；手機要走 token 或 OAuth。",
+        "n-design": "品牌主藍 #0000F2，八個強調色。",
+        "n-user-pref": "回覆使用繁體中文。",
+    }.get(node_id, "（沒有這個節點的內容）")
+    return 200, {"id": node_id, "content": content, "kind": "fact", "ok": True}
+
+
+def r_fs_list(m, q, body):
+    path = q.get("path", [""])[0]
+    entries = STATE["tree"].get(path)
+    if entries is None:
+        return 200, {"entries": [], "error": "ENOENT"}
+    return 200, {"entries": entries}
+
+
+def r_fs_read(m, q, body):
+    path = q.get("path", [""])[0]
+    text = STATE["files"].get(path)
+    if text is None:
+        return 404, {"detail": "File not found"}
+    language = "swift" if path.endswith(".swift") else "markdown"
+    return 200, {
+        "text": text,
+        "byte_size": len(text.encode("utf-8")),
+        "language": language,
+        "mime_type": "text/plain",
+        "path": path,
+        "truncated": False,
+        "binary": False,
+    }
+
+
+def r_fs_download(m, q, body):
+    path = q.get("path", [""])[0]
+    text = STATE["files"].get(path)
+    if text is None:
+        return 404, {"detail": "File not found"}
+    return 200, text.encode("utf-8")
+
+
+def r_git_review_list(m, q, body):
+    scope = q.get("scope", ["uncommitted"])[0]
+    files = review_scope(scope)
+    base = {"uncommitted": None, "branch": "origin/main", "last_turn": "HEAD"}.get(scope)
+    return 200, {"files": files, "base": base}
+
+
+def r_git_review_diff(m, q, body):
+    return 200, {"diff": diff_for(q.get("file", [""])[0])}
+
+
+def r_git_review_action(action):
+    def handler(m, q, body):
+        body = body or {}
+        target = body.get("file")
+        for scope_files in STATE["review_files"].values():
+            for row in scope_files:
+                if row["path"] == target:
+                    if action == "stage":
+                        row["staged"] = True
+                    elif action == "unstage":
+                        row["staged"] = False
+                    elif action == "revert":
+                        scope_files.remove(row)
+                        return ok(reverted=target)
+                    return ok(file=target, staged=row.get("staged"))
+        return 404, {"detail": "File not in review scope"}
+    return handler
+
+
+def r_transcribe(m, q, body):
+    return 200, {"ok": True, "transcript": "幫我看一下例程列表為什麼是空的。", "provider": "whisper"}
+
+
+def r_speak(m, q, body):
+    # A 0.2 s silent mono WAV, as an inline data URL.
+    wav = base64.b64encode(silent_wav()).decode()
+    return 200, {"ok": True, "data_url": f"data:audio/wav;base64,{wav}", "mime_type": "audio/wav", "provider": "mock"}
+
+
+def silent_wav():
+    rate, seconds = 8000, 0.2
+    frames = int(rate * seconds)
+    data = b"\x00\x00" * frames
+    header = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(data))
+    return header + data
+
+
+def r_config_schema(m, q, body):
+    return 200, {
+        "fields": {
+            "agent.reasoning_effort": {"type": "select", "category": "agent", "description": "推理強度", "options": ["low", "medium", "high"], "searchable": False, "clearable": False},
+            "display.show_reasoning": {"type": "boolean", "category": "display", "description": "顯示思考過程"},
+            "voice.max_recording_seconds": {"type": "number", "category": "voice", "description": "最長錄音秒數"},
+        },
+        "category_order": ["agent", "display", "voice"],
+    }
+
+
+def r_delegation(m, q, body):
+    return 200, {
+        "configured": "builtin",
+        "blocked_reason": None,
+        "backends": [
+            {"name": "builtin", "label": "內建子代理", "description": "同一個模型處理子任務", "available": True, "builtin": True, "route_keys": ["default"]},
+            {"name": "claude-code", "label": "Claude Code", "description": "交給本機的 Claude Code", "available": False, "reason": "找不到 claude 執行檔", "builtin": False, "route_keys": []},
+        ],
+        "model_map": {
+            "options": [
+                {"name": "fast", "description": "便宜快速的模型", "model": "claude-haiku-4-5", "provider": "anthropic", "reasoning_effort": "low"},
+                {"name": "deep", "description": "需要推理的任務", "model": "claude-opus-4-1", "provider": "anthropic", "reasoning_effort": "high"},
+            ],
+            "default": "fast",
+        },
+        "profile_routes": {
+            "profiles": [{"name": "research", "description": "研究代理"}, {"name": "ops", "description": "營運代理"}],
+            "default": "research",
+        },
+        "profiles": ["default", "research", "ops"],
+    }
+
+
+def r_oauth(m, q, body):
+    return 200, {
+        "providers": [
+            {"id": "nous", "name": "Nous", "flow": "device_code", "status": "connected", "subtitle": "已連結", "sign_in_label": "重新登入", "sign_out_label": "登出", "disconnectable": True, "plan_notice": None, "links": [{"label": "帳號設定", "url": "https://nousresearch.com/account"}]},
+            {"id": "anthropic", "name": "Anthropic", "flow": "api_key", "status": "not_connected", "subtitle": "使用 API 金鑰", "cli_command": "hermes auth anthropic", "docs_url": "https://docs.anthropic.com", "sign_in_label": "連結", "disconnectable": False, "links": []},
+        ]
+    }
+
+
+def r_oauth_start(m, q, body):
+    return 200, {"flow": "device_code", "session_id": "sess-oauth-1", "user_code": "WXYZ-1234", "verification_url": "https://nousresearch.com/device", "expires_in": 600, "poll_interval": 5}
+
+
+def r_oauth_poll(m, q, body):
+    return 200, {"status": "pending", "session_id": "sess-oauth-1"}
+
+
+def r_provider_validate(m, q, body):
+    return 200, {"ok": True, "reachable": True, "message": "端點可用", "models": ["qwen3:32b"], "resolved_base_url": (body or {}).get("base_url") or "http://127.0.0.1:11434"}
+
+
+def r_model_auxiliary(m, q, body):
+    return 200, {
+        "main": {"model": STATE["model"]["model"], "provider": STATE["model"]["provider"]},
+        "tasks": [
+            {"task": "title", "label": "對話標題", "hint": "為新對話產生標題", "provider": "anthropic", "model": "claude-haiku-4-5"},
+            {"task": "summarize", "label": "摘要", "hint": "壓縮舊訊息", "provider": "anthropic", "model": "claude-haiku-4-5"},
+            {"task": "vision", "label": "影像", "hint": "處理附件圖片", "provider": None, "model": None, "inherit_from": "main"},
+        ],
+    }
+
+
+def r_model_catalog(m, q, body):
+    return 200, {
+        "providers": [
+            {
+                "slug": "nous",
+                "name": "Nous",
+                "models": ["hermes-4-70b", "hermes-4-14b"],
+                "total_models": 2,
+                "is_current": False,
+                "source": "catalog",
+                "auth_type": "oauth",
+                "authenticated": True,
+                "free_tier": True,
+                "featured_models": ["hermes-4-70b"],
+                "plan_usage": {
+                    "kind": "subscription",
+                    "plan": "Nous Pro",
+                    "gauges": [
+                        {"label": "本月用量", "left_fraction": 0.62, "style": "normal", "title": "62% 剩餘", "scope": "month"},
+                        {"label": "每日上限", "left_fraction": 0.18, "style": "warning", "title": "18% 剩餘", "scope": "day"},
+                    ],
+                    "paused_reason": None,
+                },
+            },
+            {
+                "slug": "anthropic",
+                "name": "Anthropic",
+                "models": ["claude-sonnet-4-5", "claude-opus-4-1"],
+                "total_models": 2,
+                "is_current": True,
+                "source": "catalog",
+                "auth_type": "api_key",
+                "authenticated": True,
+                "key_env": "ANTHROPIC_API_KEY",
+                "plan_usage": None,
+            },
+        ]
+    }
+
+
+def r_ops(m, q, body):
+    name = unquote(m.group("name"))
+    return 200, {"name": name, "ok": True, "pid": 4242, "action_id": f"act-{name}", "already_running": False, "archive": None, "error": None}
+
+
+def r_action_status(m, q, body):
+    name = unquote(m.group("name"))
+    return 200, {
+        "name": name,
+        "running": False,
+        "exit_code": 0,
+        "pid": 4242,
+        "lines": [f"[{name}] 開始", f"[{name}] 完成"],
+        "receipt": {"ok": True},
+    }
+
+
+def r_update_check(m, q, body):
+    return 200, {
+        "current_version": "0.23.1",
+        "behind": 0,
+        "update_available": False,
+        "can_apply": True,
+        "install_method": "git",
+        "update_command": "hermes update",
+        "message": "已是最新版本",
+        "channel": "stable",
+        "branch": "main",
+        "source_version": "3b421578",
+        "rollback_to": None,
+        "held": False,
+    }
+
+
+def r_web_access_start(m, q, body):
+    return 200, {"enabled": True, "gateway_state": "serving", "gateway_url": f"http://127.0.0.1:{PORT}", "lan_address": "192.168.1.24", "public_url": None, "port": PORT, "mode": "lan", "nous_signed_in": True, "restart_started": False, "restart_busy": False, "restart_error": None}
+
+
+def r_web_access_stop(m, q, body):
+    return 200, {"enabled": False, "gateway_state": "off", "gateway_url": None, "lan_address": "192.168.1.24", "public_url": None, "port": PORT, "mode": "local", "nous_signed_in": True, "restart_started": False, "restart_busy": False, "restart_error": None}
+
+
+def r_connectors(m, q, body):
+    return 200, {
+        "connectors": [
+            {"id": "github", "name": "GitHub", "kind": "managed", "category": "開發", "state": "connected", "in_catalog": True, "tool_count": 12, "tools_on": 12, "account": "wai@example.com", "tools": [{"name": "create_issue", "enabled": True}, {"name": "list_prs", "enabled": True}, {"name": "merge_pr", "enabled": False}]},
+            {"id": "slack", "name": "Slack", "kind": "managed", "category": "通訊", "state": "available", "in_catalog": True, "tool_count": 8, "tools_on": 0, "account": None, "tools": [{"name": "post_message", "enabled": False}, {"name": "list_channels", "enabled": False}]},
+            {"id": "notion", "name": "Notion", "kind": "managed", "category": "文件", "state": "access_expired", "in_catalog": True, "tool_count": 6, "tools_on": 6, "account": "wai@example.com", "tools": [{"name": "search", "enabled": True}, {"name": "create_page", "enabled": True}]},
+            {"id": "postgres", "name": "Postgres", "kind": "mcp_custom", "category": "資料", "state": "connected", "in_catalog": False, "tool_count": 2, "tools_on": 2, "account": None, "tools": [{"name": "query", "enabled": True}, {"name": "describe_table", "enabled": True}]},
+        ]
+    }
+
+
+def r_plugins(m, q, body):
+    return 200, {
+        "plugins": [
+            {"id": "kanban", "name": "Kanban", "version": "1.4.2", "description": "把對話變成看板卡片", "enabled": True, "source": "bundled", "update_available": False, "tools": ["kanban.run"], "author": "Nous Research"},
+            {"id": "radio", "name": "Radio", "version": "0.9.1", "description": "狀態列的電台播放", "enabled": False, "source": "bundled", "update_available": True, "tools": [], "author": "Nous Research"},
+            {"id": "hello-runtime", "name": "Hello Runtime", "version": "2.0.0", "description": "在設定裡示範外掛設定頁", "enabled": True, "source": "hub", "update_available": False, "tools": [], "author": "community"},
+        ]
+    }
+
+
+def r_inbox(m, q, body):
+    rows = []
+    for job in STATE["cron_jobs"]:
+        if job.get("last_status") in ("success", "failed"):
+            rows.append({
+                "id": f"inbox-{job['id']}",
+                "job_id": job["id"],
+                "job_name": job["name"],
+                "title": job["name"],
+                "preview": job.get("last_error") or "執行完成，沒有需要處理的事項。",
+                "status": job.get("last_status"),
+                "session_id": f"run-{job['id']}-0",
+                "timestamp": job.get("last_run_at"),
+                "unread": job.get("last_status") == "failed",
+            })
+    return 200, {"items": rows, "unread": sum(1 for r in rows if r["unread"])}
+
+
+def r_inbox_read(m, q, body):
+    return ok()
+
+
+ROUTES = [
+    ("GET", r"^/auth/native/authorize$", r_native_authorize),
+    ("GET", r"^/login$", r_login_page),
+    ("POST", r"^/auth/login$", r_password_login),
+    ("POST", r"^/auth/native/token$", r_native_token),
+    ("POST", r"^/auth/native/refresh$", r_native_refresh),
+    ("POST", r"^/api/auth/ws-ticket$", r_ws_ticket),
+    ("GET", r"^/api/status$", r_status),
+    ("GET", r"^/api/webapp-access/status$", r_web_access),
+    ("POST", r"^/api/webapp-access/start$", r_web_access_start),
+    ("POST", r"^/api/webapp-access/stop$", r_web_access_stop),
+    ("GET", r"^/api/sessions$", r_sessions),
+    ("GET", r"^/api/profiles/sessions/sidebar$", r_sidebar),
+    ("GET", r"^/api/sessions/search$", r_session_search),
+    ("GET", r"^/api/sessions/(?P<id>[^/]+)$", r_session),
+    ("GET", r"^/api/sessions/(?P<id>[^/]+)/messages$", r_session_messages),
+    ("PATCH", r"^/api/sessions/(?P<id>[^/]+)$", r_session_patch),
+    ("DELETE", r"^/api/sessions/(?P<id>[^/]+)$", r_session_delete),
+    ("GET", r"^/api/model/info$", r_model_info),
+    ("GET", r"^/api/model/options$", r_model_options),
+    ("POST", r"^/api/model/set$", r_model_set),
+    ("GET", r"^/api/model/auxiliary$", r_model_auxiliary),
+    ("GET", r"^/api/model/catalog$", r_model_catalog),
+    ("GET", r"^/api/skills$", r_skills),
+    ("GET", r"^/api/skills/content$", r_skill_content),
+    ("PUT", r"^/api/skills/toggle$", r_skill_toggle),
+    ("GET", r"^/api/tools/toolsets$", r_toolsets),
+    ("PUT", r"^/api/tools/toolsets/(?P<name>[^/]+)$", r_toolset_put),
+    ("GET", r"^/api/mcp/servers$", r_mcp_servers),
+    ("PUT", r"^/api/mcp/servers/(?P<name>[^/]+)/enabled$", r_mcp_enabled),
+    ("GET", r"^/api/profiles$", r_profiles),
+    ("GET", r"^/api/profiles/(?P<name>[^/]+)/soul$", r_soul_get),
+    ("PUT", r"^/api/profiles/(?P<name>[^/]+)/soul$", r_soul_put),
+    ("GET", r"^/api/cron/jobs$", r_cron_jobs),
+    ("POST", r"^/api/cron/jobs$", r_cron_create),
+    ("GET", r"^/api/cron/jobs/(?P<id>[^/]+)$", r_cron_job),
+    ("PUT", r"^/api/cron/jobs/(?P<id>[^/]+)$", r_cron_update),
+    ("DELETE", r"^/api/cron/jobs/(?P<id>[^/]+)$", r_cron_delete),
+    ("GET", r"^/api/cron/jobs/(?P<id>[^/]+)/runs$", r_cron_runs),
+    ("POST", r"^/api/cron/jobs/(?P<id>[^/]+)/(?P<action>pause|resume|trigger|cancel)$", r_cron_action),
+    ("GET", r"^/api/messaging/platforms$", r_platforms),
+    ("GET", r"^/api/webhooks$", r_webhooks),
+    ("GET", r"^/api/config$", r_config_get),
+    ("PUT", r"^/api/config$", r_config_put),
+    ("GET", r"^/api/config/schema$", r_config_schema),
+    ("GET", r"^/api/env$", r_env_get),
+    ("PUT", r"^/api/env$", r_env_put),
+    ("GET", r"^/api/memory$", r_memory),
+    ("GET", r"^/api/curator$", r_curator),
+    ("GET", r"^/api/logs$", r_logs),
+    ("GET", r"^/api/learning/graph$", r_learning_graph),
+    ("GET", r"^/api/learning/node$", r_learning_node),
+    ("GET", r"^/api/fs/list$", r_fs_list),
+    ("GET", r"^/api/fs/read-text$", r_fs_read),
+    ("GET", r"^/api/fs/download$", r_fs_download),
+    ("GET", r"^/api/git/review/list$", r_git_review_list),
+    ("GET", r"^/api/git/review/diff$", r_git_review_diff),
+    ("POST", r"^/api/git/review/stage$", r_git_review_action("stage")),
+    ("POST", r"^/api/git/review/unstage$", r_git_review_action("unstage")),
+    ("POST", r"^/api/git/review/revert$", r_git_review_action("revert")),
+    ("POST", r"^/api/audio/transcribe$", r_transcribe),
+    ("POST", r"^/api/audio/speak$", r_speak),
+    ("GET", r"^/api/delegation/routing$", r_delegation),
+    ("GET", r"^/api/providers/oauth$", r_oauth),
+    ("POST", r"^/api/providers/oauth/(?P<id>[^/]+)/start$", r_oauth_start),
+    ("GET", r"^/api/providers/oauth/(?P<id>[^/]+)/poll/(?P<session>[^/]+)$", r_oauth_poll),
+    ("POST", r"^/api/providers/validate$", r_provider_validate),
+    ("POST", r"^/api/ops/(?P<name>[^/]+)$", r_ops),
+    ("GET", r"^/api/actions/(?P<name>[^/]+)/status$", r_action_status),
+    ("GET", r"^/api/hermes/update/check$", r_update_check),
+    ("GET", r"^/api/connectors$", r_connectors),
+    ("GET", r"^/api/plugins$", r_plugins),
+    ("GET", r"^/api/inbox$", r_inbox),
+    ("POST", r"^/api/inbox/read$", r_inbox_read),
+    ("GET", r"^/api/analytics/usage$", r_usage),
+    ("GET", r"^/api/config/defaults$", r_config_defaults),
+    ("GET", r"^/api/cron/blueprints$", r_cron_blueprints),
+    ("POST", r"^/api/cron/blueprints/instantiate$", r_cron_blueprint_instantiate),
+    ("GET", r"^/api/cron/delivery-targets$", r_cron_delivery_targets),
+    ("PUT", r"^/api/curator/paused$", r_curator_paused),
+    ("POST", r"^/api/curator/run$", r_curator_run),
+    ("PUT", r"^/api/delegation/backend$", r_delegation_backend),
+    ("PUT", r"^/api/delegation/backends/model_map$", r_delegation_ok),
+    ("PUT", r"^/api/delegation/backends/profile_routes$", r_delegation_ok),
+    ("GET", r"^/api/desktop-plugins/root$", r_desktop_plugins_root),
+    ("GET", r"^/api/desktop-plugins/list$", r_desktop_plugins_list),
+    ("POST", r"^/api/env/reveal$", r_env_reveal),
+    ("POST", r"^/api/gateway/restart$", r_gateway_restart),
+    ("PUT", r"^/api/memory/provider$", r_memory_provider),
+    ("GET", r"^/api/memory/providers/(?P<name>[^/]+)/config$", r_memory_provider_config),
+    ("PUT", r"^/api/memory/providers/(?P<name>[^/]+)/config$", r_memory_provider_config),
+    ("POST", r"^/api/memory/reset$", r_memory_reset),
+    ("GET", r"^/api/messaging/platforms/(?P<id>[^/]+)$", r_platform),
+    ("PUT", r"^/api/messaging/platforms/(?P<id>[^/]+)$", r_platform),
+    ("POST", r"^/api/messaging/platforms/(?P<id>[^/]+)/test$", r_platform_test),
+    ("GET", r"^/api/messaging/relay$", r_relay_links),
+    ("POST", r"^/api/messaging/relay/(?P<platform>[^/]+)/link$", r_relay_link),
+    ("GET", r"^/api/messaging/relay/link/(?P<code>[^/]+)$", r_relay_link_state),
+    ("DELETE", r"^/api/messaging/relay/(?P<platform>[^/]+)/accounts/(?P<user>[^/]+)$", r_relay_account_delete),
+    ("GET", r"^/api/pairing$", r_pairing),
+    ("POST", r"^/api/pairing/approve$", r_pairing_ok),
+    ("POST", r"^/api/pairing/revoke$", r_pairing_ok),
+    ("POST", r"^/api/webhooks/enable$", r_webhook_enable),
+    ("POST", r"^/api/webhooks$", r_webhook_create),
+    ("DELETE", r"^/api/webhooks/(?P<name>[^/]+)$", r_webhook_delete),
+    ("PUT", r"^/api/webhooks/(?P<name>[^/]+)/enabled$", r_webhook_enabled),
+    ("GET", r"^/api/providers/custom-endpoints$", r_custom_endpoints),
+    ("POST", r"^/api/providers/custom-endpoints$", r_custom_endpoints),
+    ("POST", r"^/api/providers/custom-endpoints/validate$", r_custom_endpoint_validate),
+    ("POST", r"^/api/providers/custom-endpoints/(?P<id>[^/]+)/activate$", r_delegation_ok),
+    ("DELETE", r"^/api/providers/custom-endpoints/(?P<id>[^/]+)$", r_delegation_ok),
+    ("POST", r"^/api/providers/oauth/(?P<id>[^/]+)/start$", r_oauth_start),
+    ("POST", r"^/api/providers/oauth/(?P<id>[^/]+)/submit$", r_oauth_submit),
+    ("GET", r"^/api/providers/oauth/(?P<id>[^/]+)/poll/(?P<session>[^/]+)$", r_oauth_poll),
+    ("DELETE", r"^/api/providers/oauth/(?P<id>[^/]+)$", r_delegation_ok),
+    ("DELETE", r"^/api/providers/oauth/sessions/(?P<id>[^/]+)$", r_delegation_ok),
+    ("GET", r"^/api/tools/terminal/backends$", r_terminal_backends),
+    ("PUT", r"^/api/tools/terminal/backend$", r_terminal_backend),
+    ("PUT", r"^/api/skills/lock$", r_skill_lock),
+    ("GET", r"^/api/skills/hub/updates$", r_skill_hub_updates),
+    ("POST", r"^/api/skills/hub/(?P<action>install|uninstall|update)$", r_skill_hub_action),
+    ("POST", r"^/api/mcp/servers/(?P<name>[^/]+)/auth$", r_mcp_oauth_flow),
+    ("GET", r"^/api/mcp/oauth/flows/(?P<flow>[^/]+)$", r_mcp_oauth_flow),
+    ("POST", r"^/api/mcp/servers/(?P<name>[^/]+)/test$", r_mcp_test),
+    ("GET", r"^/api/mcp/servers/(?P<name>[^/]+)/tools$", r_mcp_tools),
+    ("PUT", r"^/api/mcp/servers/(?P<name>[^/]+)$", r_mcp_server_update),
+    ("DELETE", r"^/api/mcp/servers/(?P<name>[^/]+)$", r_mcp_server_update),
+]
+COMPILED = [(method, re.compile(pattern), handler) for method, pattern, handler in ROUTES]
+
+# --------------------------------------------------------------------------- websocket
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+REPLY = (
+    "好的，我先把目前的進度整理一下。\n\n"
+    "## 已完成\n"
+    "- `CronJob` 改成寬鬆解碼\n"
+    "- 模型選擇改用 sheet\n\n"
+    "```swift\n"
+    "let job = try HermesCoding.decoder.decode(CronJob.self, from: data)\n"
+    "```\n\n"
+    "接下來我會繼續處理其餘畫面。"
+)
+
+
+def encode_frame(payload, opcode=0x1):
+    header = bytes([0x80 | opcode])
+    size = len(payload)
+    if size < 126:
+        header += bytes([size])
+    elif size < 65536:
+        header += bytes([126]) + struct.pack(">H", size)
+    else:
+        header += bytes([127]) + struct.pack(">Q", size)
+    return header + payload
+
+
+def read_frame(rfile):
+    header = rfile.read(2)
+    if len(header) < 2:
+        return None
+    first, second = header
+    opcode = first & 0x0F
+    masked = second & 0x80
+    size = second & 0x7F
+    if size == 126:
+        size = struct.unpack(">H", rfile.read(2))[0]
+    elif size == 127:
+        size = struct.unpack(">Q", rfile.read(8))[0]
+    mask = rfile.read(4) if masked else None
+    payload = rfile.read(size)
+    if mask:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return opcode, payload
+
+
+class SocketSession:
+    """One connected client: frame I/O plus the turn it is streaming."""
+
+    def __init__(self, rfile, wfile):
+        self.rfile = rfile
+        self.wfile = wfile
+        self.write_lock = threading.Lock()
+        self.answers = {}
+        self.answer_events = {}
+        self.turn_cancel = threading.Event()
+        self.turn_thread = None
+
+    def send(self, payload):
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with self.write_lock:
+            self.wfile.write(encode_frame(data))
+            self.wfile.flush()
+
+    def event(self, kind, session_id, payload, generation=1):
+        sys.stderr.write("WS-OUT event=%s\n" % kind)
+        self.send({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": kind,
+                "session_id": session_id,
+                "execution_generation": generation,
+                "payload": payload,
+            },
+        })
+
+    def result(self, request_id, result):
+        self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+    def error(self, request_id, code, message):
+        self.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
+
+    # -- turn ------------------------------------------------------------
+
+    def run_turn(self, session_id, text):
+        turn_id = f"turn-{uuid.uuid4().hex[:8]}"
+        self.turn_cancel.clear()
+        try:
+            self.event("message.start", session_id, {"turn_id": turn_id})
+            for chunk in ("先看一下目前的狀態，", "再決定下一步。"):
+                self.event("reasoning.delta", session_id, {"turn_id": turn_id, "text": chunk})
+                time.sleep(0.12)
+
+            if "核准" in text or "approval" in text.lower():
+                if not self.ask_approval(session_id, text):
+                    return
+            if "澄清" in text or "clarify" in text.lower():
+                if not self.ask_clarify(session_id, text):
+                    return
+
+            self.event("tool.generating", session_id, {"name": "read_file"})
+            time.sleep(0.1)
+            tool_id = f"tool-{uuid.uuid4().hex[:6]}"
+            self.event("tool.start", session_id, {"tool_id": tool_id, "name": "read_file"})
+            self.event("tool.progress", session_id, {"tool_id": tool_id, "message": "讀取 HermesModels.swift", "percent": 0.5})
+            time.sleep(0.25)
+            self.event("tool.complete", session_id, {
+                "tool_id": tool_id,
+                "name": "read_file",
+                "result_text": "struct CronJob: Codable, Identifiable, Hashable { … }",
+                "duration_s": 0.31,
+            })
+
+            words = REPLY.split(" ")
+            for index, word in enumerate(words):
+                if self.turn_cancel.is_set():
+                    self.event("message.complete", session_id, {"turn_id": turn_id, "status": "error", "failure_reason": "已中斷"})
+                    return
+                self.event("message.delta", session_id, {"turn_id": turn_id, "text": word + (" " if index < len(words) - 1 else ""), "segment": 0})
+                time.sleep(0.03)
+
+            if "失敗" in text or "fail" in text.lower():
+                self.event("message.complete", session_id, {"turn_id": turn_id, "status": "error", "error": {"message": "模型回應失敗：上游逾時"}})
+                return
+
+            self.event("session.usage", session_id, {"input_tokens": 1820, "output_tokens": 412, "cost_usd": 0.0113})
+            self.event("message.complete", session_id, {"turn_id": turn_id, "status": "ok"})
+        except (BrokenPipeError, ConnectionResetError, ValueError):
+            pass
+
+    def ask_approval(self, session_id, text):
+        request_id = f"req-{uuid.uuid4().hex[:8]}"
+        params = {
+            "session_id": session_id,
+            "request_id": request_id,
+            "command": "rm -rf /Users/you/Projects/demo/build",
+            "description": "代理要刪除 build 目錄",
+            "choices": ["once", "session", "always", "deny"],
+            "allow_permanent": True,
+            "allow_session": True,
+            "tool_name": "terminal",
+            "kind": "command",
+        }
+        if "事件" in text:
+            params["prompt_id"] = request_id
+            self.event("approval.request", session_id, params)
+        else:
+            self.send({"jsonrpc": "2.0", "id": request_id, "method": "approval", "params": params})
+
+        answer = self.wait_for_answer(request_id)
+        if answer is None:
+            self.event("message.complete", session_id, {"turn_id": "turn", "status": "error", "failure_reason": "核准逾時"})
+            return False
+        choice = (answer.get("result") or {}).get("choice") or answer.get("choice") or "deny"
+        if choice == "deny":
+            self.event("message.delta", session_id, {"turn_id": "turn", "text": "好的，我不執行這個動作。", "segment": 0})
+            self.event("message.complete", session_id, {"turn_id": "turn", "status": "ok"})
+            return False
+        return True
+
+    def ask_clarify(self, session_id, text):
+        request_id = f"req-{uuid.uuid4().hex[:8]}"
+        params = {
+            "session_id": session_id,
+            "questions": [
+                {"qid": "q1", "question": "要部署到哪個環境？", "choices": ["staging", "production"], "multi_select": False},
+                {"qid": "q2", "question": "需要先跑測試嗎？", "choices": ["是", "否"], "multi_select": False},
+            ],
+        }
+        if "事件" in text:
+            params["prompt_id"] = request_id
+            self.event("clarify.request", session_id, params)
+        else:
+            self.send({"jsonrpc": "2.0", "id": request_id, "method": "clarify", "params": params})
+
+        answer = self.wait_for_answer(request_id)
+        if answer is None:
+            self.event("message.complete", session_id, {"turn_id": "turn", "status": "error", "failure_reason": "澄清逾時"})
+            return False
+        return True
+
+    def wait_for_answer(self, request_id, timeout=45):
+        event = self.answer_events.setdefault(request_id, threading.Event())
+        if not event.wait(timeout):
+            return None
+        return self.answers.pop(request_id, None)
+
+    # -- rpc -------------------------------------------------------------
+
+    def plugins_manage(self, params):
+        action = params.get("action") or "list"
+        key = params.get("key") or params.get("name") or ""
+        if action == "list":
+            return {"plugins": PLUGINS, "user_count": 1, "bundled_count": 2, "ok": True}
+        if action == "toggle":
+            for plugin in PLUGINS:
+                if plugin["key"] == key or plugin["name"] == key:
+                    plugin["status"] = "enabled" if params.get("enable") else "disabled"
+                    return {"ok": True, "plugin": plugin, "restart_required": False, "gateway_reloaded": True}
+            return {"ok": False, "error": f"找不到外掛 {key}"}
+        if action in ("install", "update"):
+            for plugin in PLUGINS:
+                if plugin["key"] == key or plugin["name"] == key:
+                    plugin["update_available"] = False
+                    plugin["version"] = plugin.get("update_target") or plugin.get("version")
+                    return {"ok": True, "plugin": plugin, "restart_required": True}
+            return {"ok": False, "error": f"找不到外掛 {key}"}
+        if action == "remove":
+            for plugin in list(PLUGINS):
+                if plugin["key"] == key or plugin["name"] == key:
+                    PLUGINS.remove(plugin)
+                    return {"ok": True, "name": plugin["name"], "restart_required": True}
+            return {"ok": False, "error": f"找不到外掛 {key}"}
+        if action == "update_all":
+            return {"ok": True, "results": [{"name": p["name"], "status": "updated", "detail": None} for p in PLUGINS if p.get("update_available")], "skipped": []}
+        if action == "check":
+            return {"ok": True, "check_results": [{"name": p["name"], "current": p.get("version"), "latest": p.get("update_target") or p.get("version"), "update_available": bool(p.get("update_available"))} for p in PLUGINS]}
+        return {"ok": False, "error": f"mock gateway: unknown plugins.manage action {action}"}
+
+    def handle_message(self, message):
+        method = message.get("method")
+        request_id = message.get("id")
+        params = message.get("params") or {}
+        sys.stderr.write("WS-IN method=%s id=%s\n" % (method or "(response)", request_id))
+
+        if method is None and request_id is not None:
+            # A response to one of our server requests.
+            key = str(request_id)
+            self.answers[key] = message
+            event = self.answer_events.get(key)
+            if event:
+                event.set()
+            return
+
+        if method == "client.capabilities":
+            self.result(request_id, {"ok": True})
+        elif method == "gateway.ping":
+            self.result(request_id, {"ok": True, "ts": iso(NOW)})
+        elif method == "session.resume":
+            self.result(request_id, {"session_id": params.get("session_id"), "execution_generation": 1, "revision": 1})
+        elif method == "prompt.submit":
+            self.result(request_id, {"accepted": True, "submission_id": params.get("submission_id")})
+            session_id = params.get("session_id") or "sess-ios-port"
+            text = params.get("text") or ""
+            self.turn_cancel.set()
+            if self.turn_thread and self.turn_thread.is_alive():
+                self.turn_thread.join(timeout=1)
+            self.turn_thread = threading.Thread(target=self.run_turn, args=(session_id, text), daemon=True)
+            self.turn_thread.start()
+        elif method in ("session.interrupt", "prompt.cancel"):
+            self.turn_cancel.set()
+            self.result(request_id, {"ok": True})
+        elif method == "session.foreign.list":
+            self.result(request_id, {
+                "conversations": [
+                    {"id": "cc-1", "source": "claude", "title": "重構閘道器重連邏輯", "cwd": "/Users/you/Projects/gateway", "excerpt": "重連後要重新取得 execution_generation…", "turn_count": 22, "modified_at": ago(hours=4)},
+                    {"id": "cx-1", "source": "codex", "title": "修正 SwiftUI 列表效能", "cwd": "/Users/you/Projects/portal", "excerpt": "LazyVStack 在大量列時的瓶頸…", "turn_count": 9, "modified_at": ago(days=1)},
+                ],
+                "next_offset": None,
+            })
+        elif method == "session.foreign.preview":
+            self.result(request_id, {
+                "messages": [
+                    {"role": "user", "content": "重連後 execution_generation 沒有更新。"},
+                    {"role": "assistant", "content": "我先看 session.resume 的回應欄位。"},
+                ]
+            })
+        elif method == "session.foreign.import":
+            new_id = f"sess-import-{uuid.uuid4().hex[:6]}"
+            with LOCK:
+                STATE["sessions"].insert(0, make_session(
+                    new_id,
+                    "重構閘道器重連邏輯（匯入）",
+                    "從 Claude Code 匯入的對話。",
+                    "/Users/you/Projects/gateway",
+                    "main",
+                    "claude-sonnet-4-5",
+                    "anthropic",
+                    iso(NOW),
+                    source="import",
+                ))
+                STATE["messages"][new_id] = transcript_for(new_id)
+            self.result(request_id, {"session_id": new_id})
+        elif method == "approval.respond" or method == "clarify.respond":
+            key = str(params.get("prompt_id") or params.get("request_id") or "")
+            if key:
+                self.answers[key] = params
+                event = self.answer_events.get(key)
+                if event:
+                    event.set()
+            self.result(request_id, {"ok": True})
+        elif method == "connectors.list":
+            self.result(request_id, {"available": True, "connectors": CONNECTOR_LIST})
+        elif method == "connectors.catalog":
+            self.result(request_id, {"connectors": CONNECTOR_CATALOG})
+        elif method == "connectors.accounts":
+            self.result(request_id, {"accounts": CONNECTOR_ACCOUNTS})
+        elif method == "connectors.policy.get":
+            self.result(request_id, {"layers": [{"kind": "user", "revision": "1", "body": None}]})
+        elif method == "connectors.policy.set":
+            self.result(request_id, {"ok": True})
+        elif method == "connectors.connect":
+            self.result(request_id, {"ok": True, "url": "https://connect.example.com/consent/abc", "operation_id": "op-1"})
+        elif method in ("connectors.accounts.remove", "connectors.accounts.rename"):
+            self.result(request_id, {"ok": True})
+        elif method == "connectors.tools":
+            slug = params.get("slug") or "github"
+            self.result(request_id, {
+                "connector": slug,
+                "toolkit_version": "2026.11",
+                "etag": "etag-1",
+                "fetched_at": time.time(),
+                "source": "gateway",
+                "stale": False,
+                "tools": CONNECTOR_TOOLS.get(slug, []),
+            })
+        elif method == "mcp.servers.status":
+            self.result(request_id, {
+                "servers": [
+                    {"name": "github", "transport": "http", "tools": 3, "connected": True, "disabled": False, "status": "connected", "source": "user", "plugin": None, "needs_auth": False},
+                    {"name": "postgres", "transport": "stdio", "tools": 2, "connected": True, "disabled": False, "status": "connected", "source": "user", "plugin": None, "needs_auth": False},
+                    {"name": "figma", "transport": "http", "tools": 0, "connected": False, "disabled": True, "status": "disabled", "source": "plugin", "plugin": "design-tools", "needs_auth": True},
+                ],
+                "checked_at": time.time(),
+            })
+        elif method == "plugins.manage":
+            self.result(request_id, self.plugins_manage(params))
+        else:
+            self.error(request_id, -32601, f"mock gateway: unknown method {method}")
+
+    def serve(self):
+        self.send({"jsonrpc": "2.0", "method": "event", "params": {"type": "gateway.ready", "payload": {"session_authority": True}}})
+        while True:
+            frame = read_frame(self.rfile)
+            if frame is None:
+                return
+            opcode, payload = frame
+            if opcode == 0x8:
+                return
+            if opcode == 0x9:
+                with self.write_lock:
+                    self.wfile.write(encode_frame(payload, opcode=0xA))
+                    self.wfile.flush()
+                continue
+            if opcode not in (0x1, 0x2):
+                continue
+            try:
+                message = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            try:
+                self.handle_message(message)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+
+# --------------------------------------------------------------------------- http
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "MockHermesGateway/1.0"
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("MOCK_QUIET"):
+            return
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    # -- helpers ---------------------------------------------------------
+
+    def read_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return None
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    def redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def respond(self, status, payload, content_type="application/json"):
+        if isinstance(payload, (bytes, bytearray)):
+            data = bytes(payload)
+        else:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Last-Modified", "Fri, 04 Dec 2026 06:00:00 GMT")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def dispatch(self):
+        global CURRENT_HANDLER
+        CURRENT_HANDLER = self
+
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path == "/api/ws" and self.command == "GET":
+            if AUTH_ON:
+                ticket = (query.get("ticket") or [""])[0]
+                if ticket not in TICKETS:
+                    return self.respond(401, {"detail": "ticket required"})
+                TICKETS.discard(ticket)
+            return self.upgrade()
+
+        # A gateway exposed on the network answers `status` publicly and refuses
+        # everything else until the caller presents a bearer.
+        body = self.read_body() if self.command in ("POST", "PUT", "PATCH", "DELETE") else None
+        if AUTH_ON and path.startswith("/api/") and path != "/api/status" and not bearer_ok(self):
+            return self.respond(401, {"detail": "Unauthorized"})
+        if AUTH_ON and path.startswith("/auth/") and path != "/auth/native/token" and path != "/auth/native/refresh":
+            pass
+
+        with LOCK:
+            for method, pattern, handler in COMPILED:
+                if method != self.command:
+                    continue
+                match = pattern.match(path)
+                if match:
+                    status, payload = handler(match, query, body)
+                    if isinstance(payload, (bytes, bytearray)):
+                        return self.respond(status, payload, "text/plain; charset=utf-8")
+                    if status in (301, 302, 303, 307) and isinstance(payload, dict) and "Location" in payload:
+                        return self.redirect(payload["Location"])
+                    return self.respond(status, payload)
+
+        sys.stderr.write("MOCK-MISSING %s %s\n" % (self.command, self.path))
+        return self.respond(404, {"detail": f"mock gateway has no fixture for {self.command} {path}"})
+
+    def upgrade(self):
+        sys.stderr.write("WS-UPGRADE %s\n" % self.path)
+        key = self.headers.get("Sec-WebSocket-Key")
+        if not key or "websocket" not in (self.headers.get("Upgrade") or "").lower():
+            return self.respond(400, {"detail": "expected a websocket upgrade"})
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        protocols = [p.strip() for p in (self.headers.get("Sec-WebSocket-Protocol") or "").split(",") if p.strip()]
+        lines = [
+            "HTTP/1.1 101 Switching Protocols",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Accept: {accept}",
+        ]
+        if protocols:
+            lines.append(f"Sec-WebSocket-Protocol: {protocols[0]}")
+        self.wfile.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+        self.wfile.flush()
+        self.close_connection = True
+        SocketSession(self.rfile, self.wfile).serve()
+
+    do_GET = dispatch
+    do_HEAD = dispatch
+    do_POST = dispatch
+    do_PUT = dispatch
+    do_PATCH = dispatch
+    do_DELETE = dispatch
+
+
+def main():
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    sys.stderr.write(f"mock Hermes gateway on http://{HOST}:{PORT}\n")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

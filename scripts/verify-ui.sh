@@ -1,0 +1,62 @@
+#!/bin/sh
+# Drive the app in the simulator against the mock gateway and keep one
+# screenshot per screen.
+#
+#   scripts/verify-ui.sh
+#   DEVICE="iPad mini (A20 Pro)" scripts/verify-ui.sh
+#
+# Screenshots land in OUT (default /tmp/hermes-ui-shots) next to the raw result
+# bundle, so two runs can be compared.
+set -e
+cd /Users/you/Documents/hermes_ios
+
+DEVICE="${DEVICE:-iPhone 17}"
+OUT="${OUT:-/tmp/hermes-ui-shots}"
+RESULT="${RESULT:-/tmp/hermes-ui.xcresult}"
+ONLY="${ONLY:-HermesIOSUITests}"
+
+mkdir -p "$OUT"
+rm -rf "$RESULT"
+
+# The UI test drives the app against the mock, which must be up before launch.
+if ! curl -sf -o /dev/null "http://127.0.0.1:8787/api/status"; then
+  echo "starting the mock gateway…"
+  python3 scripts/mock-gateway.py > /tmp/mock-gateway.log 2>&1 &
+  sleep 1.5
+fi
+
+xcodebuild test \
+  -project HermesIOS.xcodeproj \
+  -scheme HermesIOS \
+  -destination "platform=iOS Simulator,name=$DEVICE" \
+  -derivedDataPath /tmp/hermes-ios-dd \
+  -resultBundlePath "$RESULT" \
+  -only-testing:"$ONLY" > /tmp/hermes-ui-test.log 2>&1 || true
+
+grep -E "Test Case .*(passed|failed)|\*\* TEST" /tmp/hermes-ui-test.log || true
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+xcrun xcresulttool export attachments --path "$RESULT" --output-path "$OUT" >/dev/null 2>&1 || true
+
+# "<screen-name>_0_<uuid>.png" -> "<screen-name>.png"
+python3 - "$OUT" <<'PY'
+import json, os, re, shutil, sys
+
+out = sys.argv[1]
+manifest = os.path.join(out, "manifest.json")
+if not os.path.exists(manifest):
+    sys.exit(0)
+
+for run in json.load(open(manifest)):
+    for attachment in run.get("attachments", []):
+        name = attachment.get("suggestedHumanReadableName", "")
+        source = os.path.join(out, attachment.get("exportedFileName", ""))
+        if not name.endswith(".png") or not os.path.exists(source):
+            continue
+        shutil.copy(source, os.path.join(out, re.sub(r"_\d+_[0-9A-F-]+\.png$", ".png", name)))
+
+for name in sorted(os.listdir(out)):
+    if name.endswith(".png") and not re.match(r"^[0-9A-F]{8}-", name):
+        print(os.path.join(out, name))
+PY

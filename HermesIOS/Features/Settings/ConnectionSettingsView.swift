@@ -1,0 +1,267 @@
+import SwiftUI
+import UIKit
+
+/// The connection screen — the desktop's "Gateways" page.
+///
+/// A phone can only be the client of a Hermes backend, so the desktop's four
+/// gateway modes collapse to one: the address and key the phone dials, and the
+/// LAN address the backend reports for other devices on the same network.
+struct ConnectionSettingsView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(HermesStore.self) private var store
+
+    @State private var connection = ConnectionSettingsStore()
+    @State private var serverURL = ""
+    @State private var apiKey = ""
+    @State private var showKey = false
+    @State private var isConnecting = false
+    @State private var isEditingServer = false
+
+    var body: some View {
+        List {
+            serverSection
+            webAccessSection
+            updateSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("連線")
+        .task {
+            serverURL = settings.serverURL
+            apiKey = settings.apiKey
+            await connection.configure(with: settings)
+            await connection.load()
+        }
+        .refreshable {
+            await connection.load()
+            await connection.checkForUpdate()
+        }
+    }
+
+    // MARK: - Server
+
+    private var serverSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                Text("伺服器位址")
+                    .font(Typo.body)
+                Spacer(minLength: 8)
+                TextField("http://192.168.1.10:8080", text: $serverURL)
+                    .font(Typo.field)
+                    .multilineTextAlignment(.trailing)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(isConnecting)
+            }
+
+            HStack(spacing: 10) {
+                Text("API 金鑰")
+                    .font(Typo.body)
+                Spacer(minLength: 8)
+                if showKey {
+                    TextField("hermes-…", text: $apiKey)
+                        .font(Typo.field)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField("hermes-…", text: $apiKey)
+                        .font(Typo.field)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Button {
+                    showKey.toggle()
+                } label: {
+                    Image(systemName: showKey ? "eye.slash" : "eye")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                Task { await reconnect() }
+            } label: {
+                HStack {
+                    Text("重新連線")
+                    Spacer()
+                    if isConnecting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                }
+            }
+            .disabled(isConnecting || serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
+
+            SettingsValueRow(
+                title: "連線狀態",
+                value: connectionLabel,
+                systemImage: "bolt.horizontal.circle.fill",
+                tint: connectionTint
+            )
+        } header: {
+            SettingsSectionLabel(title: "伺服器")
+        } footer: {
+            Text("在 Mac 上執行 `hermes desktop` 或 `hermes serve`，把位址填在這裡。iPhone 需要與伺服器位於同一個網路。")
+        }
+    }
+
+    // MARK: - Web access
+
+    private var webAccessSection: some View {
+        Section {
+            if let lan = connection.webAccess?.lanAddress, !lan.isEmpty {
+                SettingsValueRow(
+                    title: "區網位址",
+                    value: lanURL(lan),
+                    systemImage: "wifi",
+                    tint: Primitive.cyan
+                )
+                Button {
+                    UIPasteboard.general.string = lanURL(lan)
+                } label: {
+                    Label("複製區網位址", systemImage: "doc.on.doc")
+                        .font(Typo.body)
+                }
+            } else {
+                Text("這台機器沒有回報可供其他裝置連線的位址。")
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+            }
+
+            Button {
+                Task { await connection.toggleWebAccess() }
+            } label: {
+                HStack {
+                    Text(connection.webAccess?.enabled == true ? "關閉 Web 存取" : "開啟 Web 存取")
+                    Spacer()
+                    if connection.isWorking {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(connection.isWorking)
+
+            if let state = connection.webAccess?.resolvedState {
+                SettingsValueRow(
+                    title: "Web 存取",
+                    value: webAccessLabel(state),
+                    systemImage: "globe",
+                    tint: Primitive.greenDeep
+                )
+            }
+        } header: {
+            SettingsSectionLabel(title: "區網存取")
+        } footer: {
+            Text("Web 存取由後端電腦提供，開啟後同一個網路裡的其他裝置也能開啟 Hermes 網頁版。")
+        }
+    }
+
+    // MARK: - Update
+
+    private var updateSection: some View {
+        Section {
+            if let update = connection.update {
+                SettingsDetailRow(key: "目前版本", value: update.currentVersion ?? "未知")
+                SettingsDetailRow(key: "安裝方式", value: installMethodLabel(update.installMethod))
+                if let behind = update.behind {
+                    SettingsDetailRow(key: "落後", value: behind == 0 ? "已是最新" : "\(behind) 個提交")
+                }
+                if let message = update.message, !message.isEmpty {
+                    Text(message)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+            } else {
+                Text(connection.isCheckingUpdate ? "檢查中…" : "尚未檢查。")
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+            }
+
+            Button {
+                Task { await connection.checkForUpdate() }
+            } label: {
+                HStack {
+                    Text("檢查更新")
+                    Spacer()
+                    if connection.isCheckingUpdate {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(connection.isCheckingUpdate)
+        } header: {
+            SettingsSectionLabel(title: "後端更新")
+        } footer: {
+            Text("遠端機器的更新管理是桌面版的功能；這裡只查閱後端自己的版本狀態。")
+        }
+    }
+
+    // MARK: - Actions
+
+    private func reconnect() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        settings.serverURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        await store.configure(with: settings)
+        if store.connection.isConnected {
+            settings.lastConnectedServer = settings.serverURL
+        }
+        await connection.load()
+    }
+
+    private func lanURL(_ address: String) -> String {
+        let host = address.contains(":") ? address : "\(address):\(connection.webAccess?.port ?? 8080)"
+        return "http://\(host)"
+    }
+
+    private var connectionLabel: String {
+        switch store.connection {
+        case .unconfigured: return "尚未設定"
+        case .connecting: return "連線中"
+        case .connected: return "已連線"
+        case .needsSignIn: return "需要登入"
+        case .failed(let message): return message
+        }
+    }
+
+    private var connectionTint: Color {
+        switch store.connection {
+        case .unconfigured: return Palette.textTertiary
+        case .connecting: return Primitive.blue
+        case .connected: return Primitive.greenDeep
+        case .needsSignIn: return Palette.badgeAmber
+        case .failed: return Palette.danger
+        }
+    }
+
+    private func webAccessLabel(_ state: String) -> String {
+        switch state {
+        case "serving": return "服務中"
+        case "starting": return "啟動中"
+        case "stopped": return "已停止"
+        case "off": return "已關閉"
+        case "unavailable": return "無法使用"
+        default: return state
+        }
+    }
+
+    private func installMethodLabel(_ method: String?) -> String {
+        switch method {
+        case .some("git"): return "Git 原始碼"
+        case .some("docker"): return "Docker"
+        case .some("nix"), .some("nixos"): return "Nix"
+        case .some("apt"): return "APT"
+        case .some("desktop-app"): return "桌面應用程式"
+        case .some("managed-runtime"): return "外部管理的執行環境"
+        case .some(let other): return other
+        case .none: return "未知"
+        }
+    }
+}

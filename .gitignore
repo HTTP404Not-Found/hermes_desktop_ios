@@ -1,0 +1,19 @@
+# Build output
+build/
+DerivedData/
+*.xcarchive
+*.xcresult
+*.ipa
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# The upstream desktop clone used as reference (hundreds of MB, third-party)
+.reference/
+
+# Local tooling
+.claude/
+.DS_Store
+*.log

@@ -1,0 +1,270 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Role
+
+enum HermesRole: String, Codable, Sendable {
+    case user, assistant, system, tool
+
+    var tint: Color {
+        switch self {
+        case .user: return Primitive.blue
+        case .assistant: return Primitive.violet
+        case .system: return Palette.textTertiary
+        case .tool: return Palette.badgeGreen
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .user: return "你"
+        case .assistant: return "Hermes"
+        case .system: return "系統"
+        case .tool: return "工具"
+        }
+    }
+}
+
+// MARK: - Loose JSON value
+
+extension FlexibleValue {
+    /// The loosely-typed tool argument shape, as a printable value.
+    var hermesValue: HermesValue {
+        switch self {
+        case .string(let v): return .string(v)
+        case .number(let v): return .number(v)
+        case .bool(let v): return .bool(v)
+        case .array(let v): return .array(v.map(\.hermesValue))
+        case .object(let v): return .object(v.mapValues(\.hermesValue))
+        case .null: return .null
+        }
+    }
+}
+
+/// Tool arguments are arbitrary JSON; one case keeps them printable.
+enum HermesValue: Codable, Hashable, Sendable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case array([HermesValue])
+    case object([String: HermesValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let v = try? c.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? c.decode(Double.self) {
+            self = .number(v)
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? c.decode([HermesValue].self) {
+            self = .array(v)
+        } else if let v = try? c.decode([String: HermesValue].self) {
+            self = .object(v)
+        } else {
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .bool(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    var displayString: String {
+        switch self {
+        case .string(let v): return v
+        case .number(let v): return v == v.rounded() ? String(Int(v)) : String(v)
+        case .bool(let v): return String(v)
+        case .null: return "null"
+        case .array(let v): return "[\(v.map(\.displayString).joined(separator: ", "))]"
+        case .object(let v):
+            return "{\(v.keys.sorted().map { "\($0): \(v[$0]!.displayString)" }.joined(separator: ", "))}"
+        }
+    }
+
+    // Convenience accessors — a tool argument is optional in practice, so
+    // callers read it through these rather than switching on the case.
+    var string: String? {
+        if case .string(let v) = self { return v }
+        return nil
+    }
+    var number: Double? {
+        if case .number(let v) = self { return v }
+        return nil
+    }
+    var bool: Bool? {
+        if case .bool(let v) = self { return v }
+        return nil
+    }
+    var array: [HermesValue]? {
+        if case .array(let v) = self { return v }
+        return nil
+    }
+    var object: [String: HermesValue]? {
+        if case .object(let v) = self { return v }
+        return nil
+    }
+}
+
+// MARK: - Tool calls
+
+struct HermesToolCall: Codable, Identifiable, Hashable, Sendable {
+    enum State: String, Codable, Sendable {
+        case pending, running, succeeded, failed
+
+        var isTerminal: Bool { self == .succeeded || self == .failed }
+    }
+
+    var id: String
+    var name: String
+    var arguments: [String: HermesValue]?
+    var state: State
+    var startedAt: Date?
+    var finishedAt: Date?
+
+    var duration: TimeInterval? {
+        guard let startedAt, let finishedAt else { return nil }
+        return finishedAt.timeIntervalSince(startedAt)
+    }
+}
+
+struct HermesToolResult: Codable, Hashable, Sendable {
+    var toolCallID: String
+    var output: String
+    var isError: Bool
+    var preview: String?
+    /// How long the tool ran, when the gateway reported it.
+    var duration: TimeInterval?
+
+    enum CodingKeys: String, CodingKey {
+        case toolCallID, output, isError, preview, duration
+    }
+
+    init(
+        toolCallID: String,
+        output: String,
+        isError: Bool,
+        preview: String? = nil,
+        duration: TimeInterval? = nil
+    ) {
+        self.toolCallID = toolCallID
+        self.output = output
+        self.isError = isError
+        self.preview = preview
+        self.duration = duration
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        toolCallID = try c.decode(String.self, forKey: .toolCallID)
+        output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        preview = try c.decodeIfPresent(String.self, forKey: .preview)
+    }
+}
+
+// MARK: - Turn
+
+/// One rendered turn in the transcript. Built from `SessionMessage` and
+/// mutated live while a turn streams.
+struct HermesTurn: Identifiable, Hashable {
+    var id: String
+    var role: HermesRole
+    var text: String = ""
+    var reasoning: String = ""
+    var toolCalls: [HermesToolCall] = []
+    var toolResults: [String: HermesToolResult] = [:]
+    var createdAt: Date = Date()
+    var isStreaming: Bool = false
+
+    var plainText: String { text }
+
+    init(id: String = UUID().uuidString, role: HermesRole) {
+        self.id = id
+        self.role = role
+    }
+
+    init(message: SessionMessage) {
+        id = message.id ?? message.rowID ?? UUID().uuidString
+        role = message.resolvedRole
+        text = message.resolvedText
+        reasoning = message.resolvedReasoning
+        createdAt = message.timestamp ?? Date()
+
+        var calls: [HermesToolCall] = []
+        for raw in message.toolCalls ?? [] {
+            guard let fields = raw.object else { continue }
+            let name = fields["name"]?.string ?? fields["function"]?.object?["name"]?.string ?? "tool"
+            let callID = fields["id"]?.string ?? fields["call_id"]?.string ?? UUID().uuidString
+            var args: [String: HermesValue] = [:]
+            if let a = fields["arguments"]?.object {
+                args = a.mapValues { $0.hermesValue }
+            }
+            calls.append(
+                HermesToolCall(id: callID, name: name, arguments: args, state: .succeeded, startedAt: nil, finishedAt: nil)
+            )
+        }
+        toolCalls = calls
+    }
+}
+
+extension HermesTurn {
+    /// Build a transcript, pairing every `tool` message's output with the call
+    /// it answers. The gateway keeps them as separate rows, but a tool row is
+    /// only readable when the command and what it printed sit together.
+    static func transcript(from messages: [SessionMessage]) -> [HermesTurn] {
+        var turns = messages.map(HermesTurn.init(message:))
+        for message in messages where message.resolvedRole == .tool {
+            guard let callID = message.toolCallID, !callID.isEmpty else { continue }
+            let output = message.resolvedText
+            for index in turns.indices where turns[index].toolCalls.contains(where: { $0.id == callID }) {
+                turns[index].toolResults[callID] = HermesToolResult(
+                    toolCallID: callID,
+                    output: output,
+                    isError: false
+                )
+            }
+        }
+        return turns
+    }
+}
+
+// MARK: - Stream events
+
+/// Events the gateway pushes over the WebSocket while a turn runs.
+///
+/// These mirror the gateway's own event types — the `type` string is the
+/// stable contract, and an unknown type is ignored rather than fatal.
+enum HermesStreamEvent: Sendable {
+    case messageStart(sessionID: String, messageID: String, generation: Int?)
+    case textDelta(messageID: String, text: String, segment: Int?)
+    case interimText(messageID: String, text: String)
+    case reasoningDelta(messageID: String, text: String)
+    case toolGenerating(name: String)
+    case toolCallStart(id: String, name: String, arguments: [String: HermesValue]?)
+    case toolProgress(id: String, message: String, percent: Double?)
+    case toolCallEnd(
+        id: String,
+        name: String,
+        state: HermesToolCall.State,
+        output: String?,
+        durationSeconds: Double?,
+        isError: Bool
+    )
+    case usage(inputTokens: Int, outputTokens: Int, costUSD: Double?)
+    case todosUpdated
+    case sessionInfo(generation: Int?)
+    case error(String)
+    case completed(sessionID: String)
+}

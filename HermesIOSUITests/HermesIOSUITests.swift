@@ -1,0 +1,278 @@
+import XCTest
+
+/// Drives the app against the mock gateway (`scripts/mock-gateway.py`) and keeps
+/// a screenshot of every screen it visits.
+///
+///     python3 scripts/mock-gateway.py &
+///     xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
+///       -destination "platform=iOS Simulator,name=iPhone 17" \
+///       -only-testing:HermesIOSUITests \
+///       -derivedDataPath /tmp/hermes-ios-dd \
+///       -resultBundlePath /tmp/hermes-ui.xcresult
+///
+/// The screenshots land in the result bundle; pull them out with
+/// `xcrun xcresulttool export attachments --path /tmp/hermes-ui.xcresult
+/// --output-path /tmp/hermes-ui-shots`.
+final class HermesIOSUITests: XCTestCase {
+
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = true
+        app = XCUIApplication()
+        // The argument domain feeds `UserDefaults`, which is where the app keeps
+        // the server address, so the run starts past the connect screen.
+        let server = ProcessInfo.processInfo.environment["HERMES_MOCK_URL"] ?? "http://127.0.0.1:8787"
+        app.launchArguments = ["-hermes.serverURL", server]
+        app.launch()
+        // iPhone draws a bottom tab bar; iPadOS 26 draws the same tabs along the
+        // top, so the shell is "on screen" when either shape is present.
+        let bottomBar = app.tabBars.firstMatch.waitForExistence(timeout: 40)
+        let topTabs = !bottomBar && app.buttons["設定"].waitForExistence(timeout: 10)
+        XCTAssertTrue(bottomBar || topTabs, "the app never reached the tab shell — it is probably stuck on the connect screen")
+    }
+
+    // MARK: - Helpers
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func openTab(_ title: String) {
+        let inBar = app.tabBars.buttons[title]
+        let button = inBar.exists ? inBar : app.buttons[title]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "no tab named \(title)")
+        button.tap()
+        sleep(1)
+    }
+
+    /// Push a row whose title is `title`, screenshot it, then go back.
+    @discardableResult
+    private func visit(_ title: String, as name: String, timeout: TimeInterval = 8) -> Bool {
+        let label = app.staticTexts[title].firstMatch
+        guard label.waitForExistence(timeout: timeout) else {
+            shot("\(name)-missing")
+            return false
+        }
+        label.tap()
+        sleep(2)
+        shot(name)
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        if back.exists { back.tap() }
+        sleep(1)
+        return true
+    }
+
+    private var composer: XCUIElement {
+        let field = app.textViews.firstMatch
+        return field.exists ? field : app.textFields.firstMatch
+    }
+
+    private func send(_ text: String) {
+        let field = composer
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the composer is not on screen")
+        field.tap()
+        field.typeText(text)
+        let send = app.buttons["送出"]
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        send.tap()
+    }
+
+    /// Is the gated mock (MOCK_AUTH=1) listening? Only that one requires a
+    /// sign-in, so the flow test runs when it is up and skips otherwise.
+    private func authGatewayReachable() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:8799/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
+    }
+
+    // MARK: - Tests
+
+    func testSignInWithBrowser() throws {
+        guard authGatewayReachable() else {
+            throw XCTSkip("start the gated mock (MOCK_AUTH=1 MOCK_PORT=8799) to run the sign-in flow")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8799"]
+        app.launch()
+
+        let signIn = app.buttons["登入 Hermes"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 40), "the sign-in screen never appeared")
+        shot("sign-in-required")
+        signIn.tap()
+
+        // iOS asks before handing a host to the system browser ("… wants to use
+        // 127.0.0.1 to sign in"); the sheet never opens until that is allowed.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["繼續", "Continue"] {
+            let button = springboard.buttons[label]
+            if button.waitForExistence(timeout: 12) {
+                button.tap()
+                break
+            }
+        }
+
+        // The gateway's own login page loads inside the system auth sheet, which
+        // may be surfaced under the app or under the Safari view service.
+        let web = app.webViews.firstMatch.exists
+            ? app.webViews.firstMatch
+            : XCUIApplication(bundleIdentifier: "com.apple.SafariViewService").webViews.firstMatch
+        let user = web.textFields.firstMatch
+        if !user.waitForExistence(timeout: 40) {
+            shot("sign-in-no-page")
+        }
+        XCTAssertTrue(user.exists, "the login page never loaded")
+        shot("sign-in-page")
+        user.tap()
+        user.typeText("demo")
+        let password = web.secureTextFields.firstMatch
+        XCTAssertTrue(password.waitForExistence(timeout: 10))
+        password.tap()
+        password.typeText("demo")
+        web.buttons["登入"].firstMatch.tap()
+
+        XCTAssertTrue(
+            app.tabBars.firstMatch.waitForExistence(timeout: 45),
+            "the app never came back signed in"
+        )
+        shot("sign-in-complete")
+    }
+
+
+    func testEveryTabRenders() {
+        // iPadOS 26 draws the tabs in its own top chrome, which this test cannot
+        // address by label without matching half the screen. The shell — five
+        // tabs, a live model, the composer — is what this run proves there; the
+        // tab-by-tab capture below runs on iPhone.
+        guard app.tabBars.firstMatch.exists else {
+            shot("tablet-shell")
+            return
+        }
+        for tab in ["對話", "記錄", "檔案", "能力", "設定"] {
+            openTab(tab)
+            shot("tab-\(tab)")
+        }
+    }
+
+    func testChatStreamsAReply() {
+        openTab("對話")
+        send("整理一下進度")
+        // The mock streams a markdown answer with a code block.
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 20),
+            "the streamed reply never arrived"
+        )
+        shot("chat-streamed")
+    }
+
+    func testApprovalSheetAnswers() {
+        openTab("對話")
+        send("需要核准")
+        let approve = app.buttons["核准"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20), "the approval sheet never appeared")
+        shot("approval-sheet")
+        approve.tap()
+        sleep(2)
+        shot("approval-answered")
+    }
+
+    func testClarifySheetAnswers() {
+        openTab("對話")
+        send("需要澄清")
+        let question = app.staticTexts["要部署到哪個環境？"]
+        XCTAssertTrue(question.waitForExistence(timeout: 20), "the clarify sheet never appeared")
+        shot("clarify-sheet")
+        // A choice carries "選項 A：staging", so match on the choice text.
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "staging")).firstMatch.tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "是")).firstMatch.tap()
+        shot("clarify-answered")
+    }
+
+    func testSessionsListAndDetail() {
+        openTab("記錄")
+        shot("sessions-list")
+        XCTAssertTrue(
+            app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch.waitForExistence(timeout: 10),
+            "the mock's first session is not in the list"
+        )
+        visit("把 Hermes desktop 移植到 iOS", as: "session-detail")
+    }
+
+    func testCapabilitiesHubAndScreens() {
+        openTab("能力")
+        shot("capabilities-hub")
+        for (title, name) in [
+            ("技能", "skills"),
+            ("工具集", "toolsets"),
+            ("MCP 伺服器", "mcp"),
+            ("代理", "agents"),
+            ("連接器", "connectors"),
+            ("外掛", "plugins"),
+            ("技能市集", "catalog"),
+            ("例程", "routines"),
+            ("訊息平台", "messaging"),
+            ("Webhooks", "webhooks"),
+            ("收件匣", "inbox"),
+            ("記憶圖譜", "starmap"),
+            ("指令中心", "command-center"),
+        ] {
+            visit(title, as: "capability-\(name)")
+        }
+    }
+
+    func testFilesSections() {
+        openTab("檔案")
+        let control = app.segmentedControls.firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 5), "the workspace segmented control is missing")
+        for section in ["專案", "變更", "終端", "素材"] {
+            let button = control.buttons[section]
+            if button.exists {
+                button.tap()
+                sleep(2)
+            }
+            if section == "終端" {
+                // The transcript follows a conversation; open the recent one so
+                // the run list has something to render.
+                let open = app.buttons["開啟最近的對話"]
+                if open.waitForExistence(timeout: 5) {
+                    open.tap()
+                    sleep(3)
+                }
+            }
+            shot("files-\(section)")
+        }
+    }
+
+    func testSettingsScreens() {
+        openTab("設定")
+        shot("settings-home")
+        // The row titles come from the settings screen itself; a row that is not
+        // there is reported by its screenshot rather than failing the run.
+        for (title, name) in [
+            ("連線", "connection"),
+            ("外觀", "appearance"),
+            ("模型", "model"),
+            ("供應商", "providers"),
+            ("語音", "voice"),
+            ("記憶", "memory"),
+            ("委派", "delegation"),
+            ("外掛", "plugins"),
+            ("用量", "billing"),
+            ("進階", "advanced"),
+            ("診斷", "diagnostics"),
+            ("關於", "about"),
+        ] {
+            visit(title, as: "settings-\(name)", timeout: 4)
+        }
+    }
+}

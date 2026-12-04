@@ -1,0 +1,316 @@
+# Hermes iOS — 實作契約（所有實作 agent 必讀）
+
+移植來源：`NousResearch/hermes-agent` 的 `apps/desktop`（Electron + React）。
+本文件定義**所有 agent 共用的介面**。任何 agent 不得修改本文件以外的共用檔案。
+
+---
+
+## 0. 硬性規則
+
+1. **Swift 5.9+ / SwiftUI / iOS 17.0+**。不引入任何第三方相依（無 Swift Package）。
+2. **不改動** `HermesIOS/DesignSystem/`、`HermesIOS/Core/`、`HermesIOS/App/` 底下的既有檔案。
+   需要新能力時，在**自己擁有的資料夾**內用 `extension` 擴充。
+3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
+4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
+5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
+6. 每個畫面必須處理**空狀態、載入中、錯誤**三種狀態（用 `EmptyStateView` / `ProgressView` / `InlineBanner`）。
+7. 設計語言必須沿用 Hermes Portal 的視覺（見 `docs/inventory/`），但**版面與互動要符合 iOS 直覺**：
+   底部 Tab、導覽列右上的 `+`、左滑動作、長按選單、sheet 取代桌面彈出視窗。
+8. 每個 `View` 都要能在 iPhone 與 iPad 上正常運作（`NavigationStack` + `.navigationTitle`）。
+
+---
+
+## 1. 設計系統 API（`HermesIOS/DesignSystem/`）
+
+### 配色 `Palette`
+```swift
+Palette.canvas            // 畫布底色
+Palette.stage             // 主要面板
+Palette.sidebar           // 側欄 / 清單底
+Palette.elevated          // 浮動卡片（永遠不透明）
+Palette.sunken            // 下凹區（程式碼區塊）
+Palette.separator         // 1px 分隔線
+Palette.separatorStrong
+Palette.textPrimary / textSecondary / textTertiary / textQuaternary
+Palette.badgeGreen / badgeGreenTint / badgeRed / badgeRedTint
+Palette.badgeAmber / badgeAmberTint
+Palette.live / warning / danger / dangerBright
+```
+
+### 原色 `Primitive`（品牌色，勿改）
+```swift
+Primitive.blue       // #0000F2  品牌主藍
+Primitive.violet     // #6D28D9
+Primitive.pink       // #B0124F
+Primitive.red        // #C40D0D
+Primitive.orangeDeep // #A33F00
+Primitive.yellow     // #F2F200
+Primitive.green      // #00F279
+Primitive.cyan       // #00F2F2
+Primitive.navy       // #0B0B24
+Primitive.white      // #F2F2F2
+```
+
+### 強調色 `AccentOption`
+```swift
+AccentOption.all            // 8 個：blue/violet/pink/red/orange/yellow/green/cyan
+option.fill                 // 填色
+option.onFill               // 填色上的文字
+option.inkLight / inkDark   // 淺色 / 深色底上的品牌文字
+```
+
+### 尺寸 `Metrics`
+```swift
+Metrics.space2/3/4/5/6/8/10   // 8/12/16/20/24/32/40
+Metrics.touchTarget           // 44
+Metrics.frameInset            // 20
+Metrics.radiusChip(2) radiusControl(3) radiusCard(4) radiusSurface(6)
+Metrics.radiusFloating(8) radiusPanel(9) radiusTile(12) radiusFrame(15) radiusRound
+Metrics.hairline              // 1
+Metrics.disabledOpacity       // 0.4
+```
+
+### 字體 `Typo`
+```swift
+Typo.displayXL(34) displayLG(26) displaySM(20)   // Oswald
+Typo.section(15) body(15) callout(14) ui(15)   // Mona Sans
+Typo.meta(13) subhead(13) micro(12) caption(12) chip(12)
+Typo.field(16)                                     // 輸入框，永遠 >= 16
+Typo.mono(13) monoSmall(11) monoTitle(13)          // JetBrains Mono
+```
+
+### 可重用元件
+```swift
+SurfaceCard { ... }              // elevated=true/false, padding, radius
+BrandMark(size:compact:)        // Hermes 字標
+PrimaryButton(title:systemImage:accent:isLoading:isEnabled:action:)
+SecondaryButton(title:systemImage:role:.neutral/.destructive, action:)
+IconTile(systemImage:colors:size:)
+TagPill(text:systemImage:tint:)
+StatusChip(text:kind:)           // .defaultChip .running .empty .warning .danger
+FilterChip(title:isSelected:accent:action:)
+SectionHeader(title:subtitle:trailing:) / SectionHeader(title:subtitle:)
+SettingsRow(systemImage:title:subtitle:tint:trailing:)
+KeyValueRow(key:value:mono:tint:)
+InitialsAvatar(name:size:seed:)
+StatusDot(color:isPulsing:)
+EmptyStateView(systemImage:title:message:actionTitle:action:)
+ProgressRing(progress:lineWidth:tint:label:)
+PulseBars(tint:)
+SearchField(text:$text, placeholder:)
+InlineBanner(kind:.info/.warning/.error/.success, title:message:)
+CodeBlock(code:language:)
+AmbientCanvas(accent:intensity:)   // 螢幕底層的光暈
+```
+
+### View 修飾
+```swift
+.someView.screenTitle(Typo.displayLG)
+.someView.sectionLabel()
+.someView.monoStyle()
+```
+
+---
+
+## 2. 狀態層（`HermesIOS/Core/State/HermesStore.swift`）
+
+```swift
+@Environment(HermesStore.self) private var store
+@Environment(AppSettings.self) private var settings
+@Environment(AppRouter.self) private var router
+```
+
+### 連線
+```swift
+store.connection          // .unconfigured / .connecting / .connected / .failed(String)
+store.serverStatus        // StatusResponse?  version, gatewayRunning, activeSessions...
+store.lanAddress          // String?  gateway 在區網的位址
+store.lastError           // String?
+store.clearError()
+```
+
+### 資料
+```swift
+store.sessions            // [SessionInfo]
+store.turns               // [HermesTurn]  目前對話的訊息
+store.skills              // [SkillInfo]
+store.toolsets            // [ToolsetInfo]
+store.mcpServers          // [McpServerSummary]
+store.profiles            // [ProfileInfo]   （= Agents）
+store.cronJobs            // [CronJob]       （= Routines）
+store.messagingPlatforms  // [MessagingPlatformInfo]
+store.webhooks            // WebhooksResponse?
+store.modelInfo           // ModelInfoResponse?
+store.modelProviders      // [ModelOptionProvider]
+store.config              // HermesConfig?
+store.curator             // CuratorStatus?
+store.memory              // MemoryStatus?
+store.usage               // HermesUsage (inputTokens/outputTokens/costUSD)
+```
+
+### 動作
+```swift
+await store.configure(with: settings)
+await store.loadAll()
+await store.loadSessions()
+await store.loadCapabilities()
+await store.loadModelInfo()
+await store.loadProfiles()
+await store.loadRoutines()
+await store.loadMessaging()
+await store.loadConfig()
+await store.openSession(session)
+await store.deleteSession(session)
+await store.setPinned(session, pinned:)
+await store.setArchived(session, archived:)
+await store.search(query) -> [SessionSearchResult]
+await store.send(text)
+store.cancelStreaming()
+await store.setSkillEnabled(skill, enabled:)
+await store.setToolsetEnabled(toolset, enabled:)
+await store.setMcpServerEnabled(server, enabled:)
+```
+
+### 對話狀態
+```swift
+store.currentSessionID    // String?
+store.isStreaming         // Bool
+store.activeToolCalls     // [HermesToolCall]
+store.pendingReasoning    // String
+store.selectedModelID     // String?
+store.draft               // String
+```
+
+---
+
+## 3. 網路層（`HermesIOS/Core/Networking/HermesClient.swift`）
+
+`actor HermesClient`，已實作的方法（可直接呼叫）：
+
+```swift
+// 狀態
+await client.status() -> StatusResponse
+await client.webAccessStatus() -> WebAccessStatus
+// 對話
+await client.sessions(limit:offset:minMessages:archived:order:) -> PaginatedSessions
+await client.sidebarSessions(recentsProfile:recentsLimit:cronLimit:messagingLimit:) -> SidebarSessionsResponse
+await client.session(id:) -> SessionInfo
+await client.sessionMessages(id:limit:offset:order:) -> SessionMessagesResponse
+await client.searchSessions(query:) -> [SessionSearchResult]
+await client.mutateSession(id:body:)        // body: [String: HermesValue]
+await client.deleteSession(id:)
+// 模型
+await client.modelInfo() -> ModelInfoResponse
+await client.modelOptions() -> ModelOptionsResult
+await client.setModel(provider:model:)
+// 能力
+await client.skills() -> [SkillInfo]
+await client.skillContent(name:) -> String
+await client.setSkillEnabled(name:enabled:)
+await client.toolsets() -> [ToolsetInfo]
+await client.setToolsetEnabled(name:enabled:)
+await client.mcpServers() -> [McpServerSummary]
+await client.setMcpServerEnabled(name:enabled:)
+// Agents
+await client.profiles() -> [ProfileInfo]
+await client.profileSoul(name:) -> String
+await client.updateProfileSoul(name:content:)
+// Routines
+await client.cronJobs() -> [CronJob]
+await client.cronRuns(jobID:limit:) -> [SessionInfo]
+await client.cronAction(jobID:action:) -> CronJob   // action: pause/resume/trigger/cancel
+// 訊息平台 / Webhooks
+await client.messagingPlatforms() -> [MessagingPlatformInfo]
+await client.webhooks() -> WebhooksResponse
+// 設定
+await client.config() -> HermesConfig
+await client.saveConfig([String: HermesValue])
+await client.envVars() -> [String: EnvVarInfo]
+await client.setEnvVar(key:value:)
+// 系統
+await client.memoryStatus() -> MemoryStatus
+await client.curatorStatus() -> CuratorStatus
+await client.logs(lines:level:) -> LogsResponse
+await client.starmapGraph() -> StarmapGraph
+// 語音
+await client.transcribe(audio:mimeType:) -> String
+await client.speak(text:) -> (data: Data, mimeType: String)
+```
+
+**新增端點**時，在自己資料夾內寫 `extension HermesClient { ... }`（actor 可跨檔擴充）。
+JSON 編解碼一律用 `HermesCoding.decoder` / `HermesCoding.encoder`（支援 snake_case、寬鬆日期）。
+
+### 尚未實作的端點（需要的話自己加 extension）
+`/api/sessions/{id}/mutation-snapshot`、`/api/cron/jobs` POST/PUT/DELETE、
+`/api/profiles` POST/PATCH/DELETE、`/api/messaging/*`、`/api/webhooks` POST/DELETE、
+`/api/env` DELETE、`/api/providers/*`、`/api/logs`、`/api/memory/reset`、
+`/api/learning/node`、`/api/skills/hub/*`、`/api/curator/paused`、`/api/gateway/restart`、
+`/api/ops/*`、`/api/hermes/update/check`。
+
+---
+
+## 4. 資料模型（`HermesIOS/Core/Models/`）
+
+`SessionInfo`, `PaginatedSessions`, `SidebarSessionsResponse`, `SessionSearchResult`,
+`SessionMessage`, `SessionMessagesResponse`, `ModelInfoResponse`, `ModelOptionsResult`,
+`ModelOptionProvider`, `SkillInfo`, `ToolsetInfo`, `McpServerSummary`, `ProfileInfo`,
+`CronJob`, `CronDeliveryTarget`, `MessagingPlatformInfo`, `MessagingEnvVarInfo`,
+`WebhookRoute`, `WebhooksResponse`, `StatusResponse`, `WebAccessStatus`, `EnvVarInfo`,
+`CuratorStatus`, `MemoryStatus`, `LogsResponse`, `AudioTranscriptionResponse`,
+`AudioSpeakResponse`, `HermesConfig`, `StarmapGraph`, `FlexibleValue`,
+`HermesTurn`, `HermesRole`, `HermesToolCall`, `HermesToolResult`, `HermesValue`,
+`HermesStreamEvent`, `PreviewArtifact`。
+
+`HermesTurn` 欄位：`id, role, text, reasoning, toolCalls, toolResults, createdAt, isStreaming`。
+`SessionInfo` 重點：`id, title, preview, cwd, gitBranch, projectID, archived, pinned, hidden,
+unread, messageCount, toolCallCount, model, provider, inputTokens, outputTokens,
+actualCostUSD, startedAt, lastActive, source, profile`，以及 `displayTitle` / `subtitle` / `cost` 計算屬性。
+
+---
+
+## 5. 檔案產權（**每個 agent 只寫自己的資料夾**）
+
+| Agent | 資料夾 | 必須定義的 View（名稱不可更改） |
+|---|---|---|
+| A | `HermesIOS/Features/Chat/` | `ApprovalSheet`、`ClarifySheet`、`ComposerQueueSheet`、`SlashCommandPalette`、`SessionStatusSheet` |
+| B | `HermesIOS/Features/Sessions/` | `SessionsListView`、`SessionDetailView`、`SessionPickerView`、`ChatItemsView`、`SessionImportView` |
+| C | `HermesIOS/Features/Files/` | `FilesBrowserView`、`FilePreviewScreen`、`ReviewChangesView`、`TerminalOutputView` |
+| D | `HermesIOS/Features/Capabilities/` | `SkillsListView`、`SkillDetailScreen`、`ToolsetsListView`、`ToolsetDetailView`、`MCPServersView`、`MCPServerDetailView`、`AgentsListView`、`AgentDetailView` |
+| E | `HermesIOS/Features/Automation/` | `RoutinesListView`、`RoutineDetailView`、`RoutineRunsView`、`MessagingPlatformsView`、`WebhooksView`、`InboxView`、`StarmapView`、`CommandCenterView` |
+| F | `HermesIOS/Features/Settings/` | `SettingsHomeView`、`ConnectionSettingsView`、`AppearanceSettingsView`、`ModelSettingsView`、`ProviderSettingsView`、`VoiceSettingsView`、`MemorySettingsView`、`DelegationSettingsView`、`PluginsSettingsView`、`BillingSettingsView`、`AdvancedSettingsView`、`DiagnosticsView`、`AboutView` |
+
+協調者另外擁有 `HermesIOS/Features/Tabs/`（五個分頁外殼），會引用上表的 View。
+
+**共用檔案由協調者維護，agent 不得修改：**
+`HermesIOS/App/`、`HermesIOS/Core/`、`HermesIOS/DesignSystem/`、`HermesIOS/Features/Preview/`、
+`HermesIOS/Features/Chat/ChatHomeView.swift`、`Composer.swift`、`MessageRow.swift`、
+`MarkdownText.swift`、`ModelPickerSheet.swift`、`ToolActivityStrip.swift`。
+
+**各區自己的狀態**用 `@Observable` 類別放在自己的資料夾（例如 `SessionsStore`），
+不要把新狀態加進 `HermesStore`（那是共用檔案）。
+需要新的 API 端點時，在自己的資料夾寫 `extension HermesClient { ... }`。
+需要新的共用元件時，先在自己的資料夾寫，不要動 `DesignSystem/`。
+
+---
+
+## 6. 已存在的畫面（不要重寫）
+
+- `Features/Chat/ChatHomeView.swift` — 對話主畫面
+- `Features/Chat/Composer.swift` — 輸入列（含附件、麥克風、送出）
+- `Features/Chat/MessageRow.swift` — 訊息列、工具列、思考列
+- `Features/Chat/MarkdownText.swift` — Markdown 渲染
+- `Features/Chat/ModelPickerSheet.swift` — 模型選擇
+- `Features/Chat/ToolActivityStrip.swift` — 執行中指示
+- `Features/Preview/PreviewPane.swift` — 預覽面板（預覽/原始碼/差異）
+- `Features/Preview/DiffView.swift` — 差異檢視
+
+## 7. 命名規範（對應桌面版用語）
+
+| 桌面（redesign 用語） | iOS 用語 | 說明 |
+|---|---|---|
+| Chats / Sessions | 對話 | 行程列表 |
+| Agents / Profiles | 代理 | Hermes profile |
+| Routines / Cron | 例程 | 排程工作 |
+| Capabilities | 能力 | 技能/工具/MCP |
+| Library / Artifacts | 素材 | 產出物 |
+| Machines / Gateways | 機器 | 後端連線 |
