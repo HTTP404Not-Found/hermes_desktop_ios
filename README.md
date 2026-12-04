@@ -1,127 +1,164 @@
+<div align="center">
+
 # Hermes for iOS
 
-把 [Hermes](https://github.com/NousResearch/hermes-agent) 桌面版（Electron + React）的功能移植到 iPhone 與 iPad 的原生 App。SwiftUI 重寫，沒有第三方相依，介面依 iOS 的使用直覺重新配置：底部五分頁、推入式導覽、下滑刷新、左滑動作、長按選單，桌面版的浮動面板一律改成 sheet。
+**The Hermes desktop agent, rebuilt for iPhone and iPad.**
 
-![對話](docs/screenshots/chat-streamed.png)
+[English](README.md) · [繁體中文](README.zh-Hant.md)
 
-## 功能
+<img src="https://img.shields.io/badge/iOS-17.0%2B-000000?style=for-the-badge&logo=apple&logoColor=white" alt="iOS 17.0+">
+<img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
+<img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
+<img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="No dependencies">
+<img src="https://img.shields.io/badge/UI%20tests-8%20passing-00C853?style=for-the-badge" alt="8 UI tests passing">
 
-| 分頁 | 內容 |
-|---|---|
-| **對話** | 串流回覆、Markdown 與程式碼區塊、思考過程、工具呼叫列、核准卡、澄清卡、模型選擇、工作狀態、預覽面板 |
-| **記錄** | 對話列表（搜尋、篩選、置頂、未讀、左滑動作）、對話詳情、外部對話匯入（Claude Code / Codex）、對話項目面板 |
-| **檔案** | 工作區專案樹與檔案預覽、變更審查（未提交／分支／上一輪、樹狀與清單、暫存、捨棄、差異）、終端逐字稿、素材庫 |
-| **能力** | 技能、工具集、MCP 伺服器、代理（人格與 SOUL）、連接器、外掛、技能市集 |
-| **自動化** | 例程（列表／詳情／執行記錄／編輯器／範本）、訊息平台、Webhooks、收件匣、記憶圖譜、指令中心 |
-| **設定** | 連線、供應商（OAuth／金鑰／自訂端點）、外觀、模型、語音、記憶、委派、外掛、用量、進階、診斷、關於 |
+</div>
+
+A native SwiftUI port of [Hermes desktop](https://github.com/NousResearch/hermes-agent) — the Electron + React agent workspace. Same capabilities, laid out the way an iPhone expects: five tabs, push navigation, sheets instead of floating panels, pull to refresh, swipe actions, long-press menus.
+
+It talks to your own gateway. Point it at a Hermes server you already run — a gateway exposed on the network with a sign-in, a deployment behind a token, or one on the same machine.
+
+<p align="center">
+  <img src="docs/screenshots/chat-streamed.png" width="300" alt="Chat with streamed reply, reasoning and tool row">
+</p>
 
 <table>
-<tr>
-<td><img src="docs/screenshots/sessions-list.png" width="260"></td>
-<td><img src="docs/screenshots/files-變更.png" width="260"></td>
-<td><img src="docs/screenshots/capability-routines.png" width="260"></td>
-</tr>
-<tr>
-<td><img src="docs/screenshots/capability-skills.png" width="260"></td>
-<td><img src="docs/screenshots/capability-connectors.png" width="260"></td>
-<td><img src="docs/screenshots/settings-model.png" width="260"></td>
-</tr>
+<tr><td><b>Chat that streams</b></td><td>Token-by-token replies with Markdown and fenced code, a collapsible reasoning trail, tool calls with their output and duration, and a stop control that interrupts the turn on the gateway.</td></tr>
+<tr><td><b>Approvals and clarifications</b></td><td>When the agent needs permission or an answer, a sheet blocks the turn until you choose — once, always, deny with a reason, or answer its questions.</td></tr>
+<tr><td><b>Sign in, don't paste tokens</b></td><td>A gateway exposed on the network uses RFC 8252 native PKCE: the system browser opens its login page, the code comes back to a temporary loopback listener, and tokens land in the Keychain.</td></tr>
+<tr><td><b>The workspace, on a phone</b></td><td>Project tree, file previews, a change review with staging and discards, the shell transcript the agent produced, and a library of what recent sessions made.</td></tr>
+<tr><td><b>Everything else</b></td><td>Skills, toolsets, MCP servers, agents, connectors, plugins, the skills market, routines with schedules and runs, messaging platforms, webhooks, inbox, memory graph, and a command center.</td></tr>
+<tr><td><b>Settings that match the desktop</b></td><td>Connection, providers, appearance, models with fallbacks, voice, memory, delegation, plugins, billing, advanced, diagnostics, about.</td></tr>
 </table>
 
-## 需求
+## Screenshots
 
-- Xcode 27 以上（以 27.2 建置）
-- iOS 17.0 以上
-- 無 Swift Package，無 CocoaPods
+| Sessions | Review | Routines |
+|---|---|---|
+| <img src="docs/screenshots/sessions-list.png" width="240"> | <img src="docs/screenshots/files-review.png" width="240"> | <img src="docs/screenshots/capability-routines.png" width="240"> |
 
-## 建置與執行
+| Skills | Connectors | Models |
+|---|---|---|
+| <img src="docs/screenshots/capability-skills.png" width="240"> | <img src="docs/screenshots/capability-connectors.png" width="240"> | <img src="docs/screenshots/settings-model.png" width="240"> |
 
-```sh
-DEVICE="iPhone 17" sh scripts/build.sh   # 建置到模擬器，只印錯誤與結果
-open HermesIOS.xcodeproj                 # 或直接在 Xcode 執行
+| Terminal transcript | Library | Diagnostics |
+|---|---|---|
+| <img src="docs/screenshots/files-terminal.png" width="240"> | <img src="docs/screenshots/files-library.png" width="240"> | <img src="docs/screenshots/settings-diagnostics.png" width="240"> |
+
+## Requirements
+
+- Xcode 27 or newer (built with 27.2)
+- iOS 17.0 or newer
+- No Swift Package, no CocoaPods — the whole app is one target plus a UI test target
+
+## Quick start
+
+```bash
+git clone https://github.com/HTTP404Not-Found/hermes_desktop_ios.git
+cd hermes_desktop_ios
+
+# Build for the simulator; prints only errors and the result
+DEVICE="iPhone 17" sh scripts/build.sh
+
+open HermesIOS.xcodeproj
 ```
 
-實機需要先用你的 Apple ID 簽章（Xcode → Settings → Accounts），詳見〈打包 IPA〉。
+The first screen asks for a server. See [Connecting](#connecting).
 
-## 連線
+## Connecting
 
-App 需要一台執行中的 Hermes 閘道器。首次啟動會停在連線畫面。
-
-### 對外服務的閘道器（需要登入）
+### A gateway on the network (sign-in)
 
 ```
 https://your-host.example.com
 ```
 
-`/api/status` 回報 `auth_required: true` 時，連線畫面只提供「登入」：系統會用 `ASWebAuthenticationSession` 開該伺服器的登入頁，你在那裡輸入帳號密碼，完成後自動回到 App。
+When `/api/status` answers `auth_required: true`, the app offers **Sign in** instead of a token field. It opens the gateway's own login page in the system auth sheet; when you finish, the app comes back signed in and stays that way.
 
-實作的是閘道器的 **native PKCE** 流程（RFC 8252）：
+That is the gateway's native PKCE flow (RFC 8252), implemented end to end:
 
-1. App 產生 `code_verifier`，算出 `S256` challenge，並在本機 `127.0.0.1` 開一個臨時 HTTP 監聽器。
-2. 開 `GET {base}/auth/native/authorize?provider=basic&code_challenge=…&code_challenge_method=S256&redirect_uri=http://127.0.0.1:<port>/callback&state=…`。
-3. 你在登入頁完成登入，閘道把一次性授權碼導回本機監聽器。
-4. `POST /auth/native/token {code, code_verifier}` 換取 `access_token` / `refresh_token`，存進 Keychain。
-5. 之後 REST 一律帶 `Authorization: Bearer`；WebSocket 因為無法帶自訂標頭，連線前先 `POST /api/auth/ws-ticket` 換一次性票證，再以 `?ticket=` 升級。
+1. The app generates a `code_verifier`, derives an `S256` challenge, and starts a temporary HTTP listener on `127.0.0.1`.
+2. It opens `GET {base}/auth/native/authorize?provider=basic&code_challenge=…&code_challenge_method=S256&redirect_uri=http://127.0.0.1:<port>/callback&state=…`.
+3. You sign in on the gateway's page; it redirects a single-use code back to the local listener.
+4. `POST /auth/native/token {code, code_verifier}` returns `access_token` and `refresh_token`, stored in the Keychain.
+5. REST calls carry `Authorization: Bearer`. A WebSocket upgrade cannot carry headers, so the app mints a 30-second ticket with `POST /api/auth/ws-ticket` and connects with `?ticket=`.
 
-> 閘道器只接受 **loopback** 重導向（`http://127.0.0.1:port/…`），不接受自訂 scheme，所以 App 才需要那個臨時監聽器。
+> The gateway only accepts **loopback** redirects (`http://127.0.0.1:port/…`) and rejects custom schemes — that is why the temporary listener exists.
 
-### 同機或帶部署權杖的閘道器
+iOS asks once before handing a host to the browser ("… wants to use 127.0.0.1 to sign in"). Allow it; the sheet opens the real login page.
 
-把位址與權杖填進連線畫面即可（權杖放在 `Authorization: Bearer` 與 `X-Hermes-Session-Token`，閘道器讀的是這兩個，不是 `X-Api-Key`）。
+### A gateway with a deployment token
 
-注意：`hermes desktop` / `hermes gateway run` 預設只綁 `127.0.0.1`，且對 `/api/sessions`、`/api/skills`、`/api/config` 等端點要求只能由 `~/.hermes/gateway.sock` 鑄造的一次性原生票證——手機拿不到。要讓手機連，請開 **Web Access**（`webapp.host: 0.0.0.0`）並用該部署的登入或權杖。
+Enter the address and the token. The token is sent as `Authorization: Bearer` and `X-Hermes-Session-Token` (the header names the gateway actually reads — not `X-Api-Key`).
 
-## 驗證
+### A gateway on the same machine
 
-`scripts/mock-gateway.py` 是一台假閘道器：酬載形狀對照 `hermes_cli/web_routers/*` 與 `apps/shared/src/gateway-contract.generated.ts`，狀態會真的改變（切換、改名、刪除都活得過一次刷新），未知路徑回 404 並記在 log。
+`hermes desktop` and `hermes gateway run` bind `127.0.0.1` only, and their scoped endpoints demand a one-time native ticket minted over `~/.hermes/gateway.sock` — a phone cannot produce it. On a simulator pointed at `http://127.0.0.1:<port>` you will see `/api/status` succeed and everything else answer 401. To use a phone, turn on **Web Access** in the desktop (`webapp.host: 0.0.0.0`) and sign in, or use a deployment token.
 
-```sh
-python3 scripts/mock-gateway.py              # 127.0.0.1:8787
-MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py   # 需要登入的版本
+## Verification
 
-scripts/verify-ui.sh                         # 跑 UI 測試並匯出每個畫面的截圖
-DEVICE="iPad mini (A20 Pro)" scripts/verify-ui.sh
+`scripts/mock-gateway.py` is a stand-in gateway whose payloads mirror `hermes_cli/web_routers/*` and `apps/shared/src/gateway-contract.generated.ts`. Its state is real: toggles, renames and deletes survive a refresh. Unknown paths answer 404 and are logged, which is how missing fixtures surface.
+
+```bash
+python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
+MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py       # the sign-in variant
+
+scripts/verify-ui.sh                                             # UI tests + screenshots
+DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 ```
 
-`HermesIOSUITests` 會實際啟動 App、連上假閘道器、點過每個分頁與 drill-down，並驗證串流回覆、核准卡、澄清卡、對話詳情與檔案四段。假閘道器認得幾個提示詞：送「核准」會發核准請求，「事件核准」走 canonical 事件形式，「澄清」發澄清問題，「失敗」讓該輪以錯誤結束。
+`HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, the approval sheet answering, the clarify sheet, session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
 
-## 打包 IPA
+Current status: the app builds clean, and all 8 UI tests pass on iPhone 17. The iPad layout was checked the same way. The browser sign-in is verified against the mock with a scripted flow (authorize → login → code → token → bearer call → socket ticket, including a rejected replay); the last leg — typing into the system auth sheet — is not automatable, so the UI test stops at "the login page opened" and is opt-in.
 
-```sh
-sh scripts/build-ipa.sh                      # 自動偵測 Xcode 已知的簽章團隊
+## Packaging an IPA
+
+```bash
+sh scripts/build-ipa.sh                                    # uses the team Xcode already knows
 TEAM=ABCDE12345 BUNDLE_ID=com.you.hermesios sh scripts/build-ipa.sh
 ```
 
-有簽章身分時會封存並匯出可安裝的 IPA；沒有時仍會產出未簽章 IPA（`build/HermesIOS-unsigned.ipa`），需要再用 Xcode、Sideloadly 或 AltStore 以你自己的 Apple ID 重簽。iOS 不會安裝未簽章的 App。
+With a signing identity it archives and exports an installable IPA. Without one it still produces an unsigned IPA (`build/HermesIOS-unsigned.ipa`) that has to be re-signed with your own Apple ID through Xcode, Sideloadly or AltStore — iOS refuses to install an unsigned app. A free Apple ID works, but the app then expires after seven days.
 
-## 結構
+## Project structure
 
 ```
 HermesIOS/
-  App/            入口、根視圖、分頁外殼、連線與登入畫面
+  App/            entry point, root view, tab shell, connect and sign-in screen
   Core/
-    Auth/         PKCE、loopback 回呼伺服器、登入狀態與權杖
-    Models/       所有酬載型別（寬鬆解碼：微秒時間戳、可空欄位、蛇形與駝峰、...ID 鍵）
-    Networking/   HermesClient（REST actor）與 HermesGatewaySocket（JSON-RPC over WebSocket）
-    State/        HermesStore：連線、資料、對話串流、核准與澄清
-    Storage/      AppSettings（偏好）與 Keychain（權杖）
-    Voice/        語音輸入
-  DesignSystem/   配色、字體、間距與可重用元件（沿用 Hermes Portal 的視覺）
+    Auth/         PKCE, loopback callback server, session and tokens
+    Models/       every payload type (lenient decoding: microsecond timestamps,
+                  nullable fields, snake_case and camelCase, ...ID keys)
+    Networking/   HermesClient (REST actor) and HermesGatewaySocket (JSON-RPC over WebSocket)
+    State/        HermesStore: connection, data, chat streaming, approvals and clarifications
+    Storage/      AppSettings (preferences) and Keychain (tokens)
+    Voice/        dictation
+  DesignSystem/   palette, type, spacing, reusable components (the Portal look)
   Features/       Chat / Sessions / Files / Capabilities / Automation / Settings / Preview
-HermesIOSUITests/ 端對端測試
-scripts/          build.sh、build-ipa.sh、mock-gateway.py、verify-ui.sh
-docs/             inventory（桌面版畫面盤點）、移植契約、截圖
+HermesIOSUITests/ end-to-end tests
+scripts/          build.sh, build-ipa.sh, mock-gateway.py, verify-ui.sh
+docs/             desktop inventories, the port contract, screenshots
 ```
 
-## 已知限制
+## Troubleshooting
 
-- 登入目前支援 `basic`（帳號密碼）提供者；`auth_providers` 若只有 OAuth 供應商，會停在登入頁而無法完成。
-- 技能市集讀 `https://nousresearch.github.io/hermes-agent/docs/api/*.json`，其中 `skills.json` 約 68 MB，尚未分頁或串流載入，慢網路上會停在空狀態。
-- 手機無法託管 PTY，終端分頁是代理執行過的指令的唯讀逐字稿。
-- 素材庫在裝置上掃描最近 8 場對話的產出（桌面版掃 30 場）。
-- 桌面專屬的浮動 HUD、寵物、鍵盤快捷鍵、Quick Entry 小視窗沒有移植。
-- 免費 Apple ID 簽章的 App 七天後失效，需重裝。
+| Symptom | Cause |
+|---|---|
+| Connected, but every list is empty | A loopback gateway answered `/api/status` and 401'd the rest. Use Web Access or a token. |
+| Sign-in sheet never opens | The consent dialog above the app was dismissed. Tap Sign in again and allow it. |
+| Installed the IPA and nothing happens | The IPA was unsigned. Re-sign it with your Apple ID. |
+| App stops working after a week | Free provisioning expired. Rebuild and reinstall. |
+| Skills market is empty | The catalogue is a ~68 MB JSON fetched from GitHub Pages and is not paged yet; it can take a while or fail on a slow link. |
 
-## 致謝
+## Limitations
 
-介面與功能規格來自 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 的 `apps/desktop`。本專案是獨立的 iOS 移植，不是官方發行版。
+- Sign-in supports the `basic` (username and password) provider. A deployment offering only an OAuth provider stops at its login page.
+- The skills catalogue is one large JSON (`skills.json`, ~68 MB) without paging or streaming.
+- The terminal tab is a read-only transcript: a phone cannot host a PTY.
+- The library scans the eight most recent sessions on device; the desktop scans thirty.
+- Desktop-only surfaces are not ported: floating HUD, pets, keyboard shortcuts, the Quick Entry mini window.
+- No license has been chosen for this port yet.
+
+## Acknowledgements
+
+Interface and feature spec come from [`NousResearch/hermes-agent`](https://github.com/NousResearch/hermes-agent), specifically `apps/desktop`. This is an independent iOS port, not an official release.
