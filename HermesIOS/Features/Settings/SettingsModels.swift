@@ -197,7 +197,7 @@ struct OAuthProviderInfo: Codable, Identifiable, Hashable {
     var id: String
     var name: String?
     var flow: String?
-    var status: String?
+    var status: OAuthProviderStatus?
     var cliCommand: String?
     var docsUrl: String?
     var subtitle: String?
@@ -209,7 +209,91 @@ struct OAuthProviderInfo: Codable, Identifiable, Hashable {
     var links: [Link]?
 
     var displayName: String { name ?? id }
-    var isSignedIn: Bool { (status ?? "").lowercased() == "connected" }
+
+    /// The real answer is the account record the provider reports; the bare
+    /// word only exists on older gateways.
+    var isSignedIn: Bool {
+        guard let status else { return false }
+        if let loggedIn = status.loggedIn { return loggedIn }
+        return (status.legacyState ?? "").lowercased() == "connected"
+    }
+}
+
+/// `status` on `GET /api/providers/oauth`.
+///
+/// The gateway sends the account record — `{"logged_in", "source",
+/// "token_preview", "has_refresh_token", …}` — not a word. Declaring it as
+/// `String?` threw `typeMismatch` and took the whole providers page down with
+/// it, and even ignoring that, `"connected"` never matched, so no provider ever
+/// looked signed in. A bare word is still accepted for older gateways.
+struct OAuthProviderStatus: Codable, Hashable {
+    var loggedIn: Bool?
+    var source: String?
+    var sourceLabel: String?
+    var tokenPreview: String?
+    var freeTier: Bool?
+    var accountTier: String?
+    /// Set only when the gateway answered with a bare word.
+    var legacyState: String?
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let text = try? single.decode(String.self) {
+            legacyState = text
+            loggedIn = text.lowercased() == "connected"
+            return
+        }
+        let raw = (try? [String: FlexibleValue](from: decoder)) ?? [:]
+        loggedIn = Self.flag(raw["logged_in"], raw["loggedIn"])
+        source = raw["source"]?.string
+        sourceLabel = Self.text(raw["source_label"], raw["sourceLabel"])
+        tokenPreview = Self.text(raw["token_preview"], raw["tokenPreview"])
+        freeTier = Self.flag(raw["free_tier"], raw["freeTier"])
+        accountTier = Self.text(raw["account_tier"], raw["accountTier"])
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(loggedIn, forKey: .loggedIn)
+        try container.encodeIfPresent(source, forKey: .source)
+        try container.encodeIfPresent(sourceLabel, forKey: .sourceLabel)
+        try container.encodeIfPresent(tokenPreview, forKey: .tokenPreview)
+        try container.encodeIfPresent(freeTier, forKey: .freeTier)
+        try container.encodeIfPresent(accountTier, forKey: .accountTier)
+        try container.encodeIfPresent(legacyState, forKey: .legacyState)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case loggedIn
+        case source
+        case sourceLabel
+        case tokenPreview
+        case freeTier
+        case accountTier
+        case legacyState
+    }
+
+    private static func text(_ values: FlexibleValue?...) -> String? {
+        for value in values {
+            if let text = value?.string, !text.isEmpty { return text }
+        }
+        return nil
+    }
+
+    private static func flag(_ values: FlexibleValue?...) -> Bool? {
+        for value in values {
+            if let flag = value?.bool { return flag }
+            if let number = value?.number { return number != 0 }
+            if let text = value?.string {
+                switch text.lowercased() {
+                case "1", "true", "yes", "connected": return true
+                case "0", "false", "no": return false
+                default: continue
+                }
+            }
+        }
+        return nil
+    }
 }
 
 /// `POST /api/providers/oauth/{id}/start`.

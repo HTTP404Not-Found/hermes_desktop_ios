@@ -354,7 +354,14 @@ STATE = {
                 {"key": "TELEGRAM_BOT_TOKEN", "description": "BotFather 發出的權杖", "is_set": True, "required": True},
                 {"key": "TELEGRAM_HOME_CHANNEL", "description": "預設傳送目標", "is_set": True, "required": False},
             ],
-            "home_channel": "-1001234567890",
+            # The real gateway sends the platform's HomeChannel record
+            # (gateway/config.py: `to_dict()`), never a bare chat id; a string
+            # here hid a typeMismatch that broke the whole settings screen.
+            "home_channel": {
+                "platform": "telegram",
+                "chat_id": "-1001234567890",
+                "name": "Hermes 部署通知",
+            },
             "ingress_url": None,
             "updated_at": ago(days=2),
             "relay_fronted": False,
@@ -1736,7 +1743,9 @@ def r_delegation(m, q, body):
 def r_oauth(m, q, body):
     return 200, {
         "providers": [
-            {"id": "nous", "name": "Nous", "flow": "device_code", "status": "connected", "subtitle": "已連結", "sign_in_label": "重新登入", "sign_out_label": "登出", "disconnectable": True, "plan_notice": None, "links": [{"label": "帳號設定", "url": "https://nousresearch.com/account"}]},
+            {"id": "nous", "name": "Nous", "flow": "device_code", "status": {"logged_in": True, "source": "nous_portal", "source_label": "Nous Portal",
+                        "token_preview": "nous_…4f2a", "has_refresh_token": True,
+                        "free_tier": False, "account_tier": "Pro"}, "subtitle": "已連結", "sign_in_label": "重新登入", "sign_out_label": "登出", "disconnectable": True, "plan_notice": None, "links": [{"label": "帳號設定", "url": "https://nousresearch.com/account"}]},
             {"id": "anthropic", "name": "Anthropic", "flow": "api_key", "status": "not_connected", "subtitle": "使用 API 金鑰", "cli_command": "hermes auth anthropic", "docs_url": "https://docs.anthropic.com", "sign_in_label": "連結", "disconnectable": False, "links": []},
         ]
     }

@@ -383,9 +383,9 @@ struct AutoPlatform: Identifiable, Hashable {
         state = info.state
         errorCode = info.errorCode
         errorMessage = info.errorMessage
-        homeChannelName = info.homeChannel
-        homeChannelChatID = nil
-        homeChannelPlatform = nil
+        homeChannelName = info.homeChannel?.label
+        homeChannelChatID = info.homeChannel?.chatID
+        homeChannelPlatform = info.homeChannel?.platform
         ingressURL = info.ingressURL
         relayFronted = info.relayFronted ?? false
         relayExclusive = info.relayExclusive ?? false

@@ -19,6 +19,9 @@
 - **依官方封包區分 401**：官方 `/api/*` 的 401 會帶 `{"error": "session_expired" | "unauthenticated", "login_url": …}`，端點層的權限拒絕不會帶這組代碼。現在只有這兩種代碼會觸發續期／重新登入，其餘 401 照一般錯誤顯示，不再誤判。
 - **伺服器原話會顯示出來**：401 的回應內容與登入交換失敗的原因（`Invalid or expired authorization code.` 等）現在會留著，設定 → 連線 → 帳號會直接顯示，不必再猜。
 - **記錄清單解析失敗**：真實閘道器（0.21.7）的 `scheduler_owned` 只出現在 cron 執行的工作階段，一般工作階段**根本沒有這個鍵**，先前會讓整份列表拋 `DecodingError.keyNotFound`。官方桌面版的型別也把它標成 `scheduler_owned?: boolean`（「非 cron 資料列為 undefined」）。現在缺少旗標鍵一律視為「未設定」。
+- **訊息平台的 `home_channel` 改成物件**：官方 `gateway/config.py` 的 `HomeChannel.to_dict()` 送的是 `{"platform", "chat_id", "name"}`，App 卻宣告成字串，`typeMismatch` 讓整頁失敗；字串形式仍然相容。
+- **供應商的 `status` 改成物件**：`/api/providers/oauth` 回的是帳號狀態記錄（`logged_in` / `source` / `token_preview` …），原本宣告成字串，整個「供應商」頁解析失敗，而且 `"connected"` 永遠比不到，任何供應商都不會顯示已登入。
+- **一次盤點所有宣告**：新增 `scripts/audit-models.py`，把每個 Swift 模型的宣告型別，跟真實官方伺服器（本機 v0.23.1）的實際回應逐欄比對。這次修掉的兩個物件／字串不符就是它抓出來的；修正後 25 個端點 0 不符。
 - **憑證狀態看得見**：設定 → 連線 → 帳號新增「憑證到期」與「儲存位置（金鑰圈／受保護檔案）」，並區分真正的續期失敗（暫時性 503 會保留憑證）。
 
 ## 前幾版累積的修正
@@ -52,6 +55,7 @@
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
 - 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 9 項 UI 測試，涵蓋每個分頁、串流回覆、核准與澄清、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入
 - 缺欄位回歸：`MOCK_SPARSE_FLAGS=1` 的假閘道器會移除 `scheduler_owned` / `is_active` / `pinned`，用來證明缺少旗標鍵不會再讓列表解析失敗
+- 宣告盤點：`scripts/audit-models.py` 對本機官方伺服器（`hermes serve`，v0.23.1）實測 25 個端點，0 個型別不符；需要工作階段或路徑參數的端點會列為「未比對」，不會默默略過
 - 401 封包：假閘道器現在回傳與官方 middleware 相同的 `{"error", "detail", "reason", "login_url"}` 封包
 - 介面：iPhone 17 與 iPad mini 皆確認可正常排版
 - 契約核對：`scheduler_owned` 由 `cron_run_scheduler_owned()` 決定、非 cron 工作階段不回傳；401／403 語意、`/auth/native/token`、`/auth/native/refresh`、`/api/auth/ws-ticket` 的欄位與狀態碼皆對照 `.reference/hermes-agent` 原始碼確認

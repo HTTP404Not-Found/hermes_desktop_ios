@@ -695,7 +695,7 @@ struct MessagingPlatformInfo: Codable, Identifiable, Hashable {
     var errorCode: String?
     var errorMessage: String?
     var envVars: [MessagingEnvVarInfo]?
-    var homeChannel: String?
+    var homeChannel: MessagingHomeChannel?
     var ingressURL: String?
     var updatedAt: Date?
     @LenientFlag var relayFronted: Bool?
@@ -719,6 +719,71 @@ struct WebhooksResponse: Codable, Hashable {
     @LenientFlag var enabled: Bool?
     var baseURL: String?
     var subscriptions: [WebhookRoute]?
+}
+
+/// The destination a platform delivers to by default.
+///
+/// `gateway/config.py` → `HomeChannel.to_dict()` sends
+/// `{"platform", "chat_id", "name"}` (plus optional `thread_id`), and the
+/// router sends `null` when the profile has not set one. Declaring the field as
+/// a plain `String?` made the whole settings screen fail with `typeMismatch`
+/// the moment a real gateway answered. A bare string is still accepted, because
+/// an older build could send the chat id alone.
+struct MessagingHomeChannel: Codable, Hashable {
+    var platform: String?
+    var chatID: String?
+    var name: String?
+    var threadID: String?
+
+    init(
+        platform: String? = nil,
+        chatID: String? = nil,
+        name: String? = nil,
+        threadID: String? = nil
+    ) {
+        self.platform = platform
+        self.chatID = chatID
+        self.name = name
+        self.threadID = threadID
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let text = try? single.decode(String.self) {
+            name = text.isEmpty ? nil : text
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        platform = try container.decodeIfPresent(String.self, forKey: .platform)
+        chatID = try container.decodeIfPresent(String.self, forKey: .chatID)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(platform, forKey: .platform)
+        try container.encodeIfPresent(chatID, forKey: .chatID)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(threadID, forKey: .threadID)
+    }
+
+    /// Spelled the way the decoder's key strategy leaves them: `chat_id` and
+    /// `thread_id` arrive as `chatID` / `threadID` after the snake-case pass.
+    private enum CodingKeys: String, CodingKey {
+        case platform
+        case chatID
+        case name
+        case threadID
+    }
+
+    /// What the row shows: the channel's own name, else its chat id.
+    var label: String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let chat = (chatID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return chat.isEmpty ? "已設定" : chat
+    }
 }
 
 // MARK: - Status & config
