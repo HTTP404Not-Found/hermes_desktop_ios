@@ -600,6 +600,11 @@ final class HermesStore {
             connection = .needsSignIn(hint)
             return
         }
+        // The renewed bearer has to reach every client, not just this one: the
+        // capability and settings screens carry their own, and a refresh that
+        // only updates the shared client would leave them on the expired token
+        // and 401 again — the same symptom as never having signed in.
+        await HermesCredential.shared.set(bearer)
         await client.setBearerToken(bearer)
         await socket.setTicketProvider { [weak auth] in
             guard let auth else { return nil }

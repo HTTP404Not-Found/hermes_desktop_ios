@@ -391,12 +391,21 @@ actor HermesClient {
         try await get("/api/model/options")
     }
 
-    func setModel(provider: String, model: String) async throws {
+    /// Assign a model to a slot.
+    ///
+    /// `scope` is required by the gateway (`ModelAssignment.scope`) and must
+    /// be `"main"` or `"auxiliary"`; without it every call is refused with a
+    /// 422 and the model picker never takes effect. An auxiliary assignment
+    /// also names the `task` it belongs to.
+    func setModel(provider: String, model: String, scope: String = "main", task: String = "") async throws {
         struct Ok: Decodable { var ok: Bool? }
-        let response: Ok = try await post(
-            "/api/model/set",
-            body: ["provider": .string(provider), "model": .string(model)]
-        )
+        var body: [String: HermesValue] = [
+            "scope": .string(scope),
+            "provider": .string(provider),
+            "model": .string(model),
+        ]
+        if !task.isEmpty { body["task"] = .string(task) }
+        let response: Ok = try await post("/api/model/set", body: body)
         _ = response
     }
 
@@ -512,9 +521,11 @@ actor HermesClient {
         try await get("/api/config")
     }
 
+    /// The gateway reads the record under a `config` key
+    /// (`ConfigUpdate.config`), so a bare body is refused with a 422.
     func saveConfig(_ body: [String: HermesValue]) async throws {
         struct Ok: Decodable { var ok: Bool? }
-        let response: Ok = try await put("/api/config", body: body)
+        let response: Ok = try await put("/api/config", body: ["config": .object(body)])
         _ = response
     }
 

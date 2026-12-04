@@ -102,6 +102,8 @@ iOS 會在把主機交給瀏覽器前問一次（「…想使用 127.0.0.1 登�
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
 MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py       # 需要登入的版本
+MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
+  python3 scripts/mock-gateway.py                              # 拒絕一次呼叫，之後續期
 
 scripts/verify-ui.sh                                             # 跑 UI 測試並匯出截圖
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
@@ -127,6 +129,9 @@ python3 scripts/audit-models.py          # 31 個端點，0 不符
 
 # 4. App 會呼叫的每個端點，以及真實的回應碼
 sh scripts/probe-live.sh
+
+# 4b. 每個寫入端點的請求主體（像 `scope` 這種必填欄位就是這樣抓出來的）
+python3 scripts/audit-writes.py
 
 # 5. App 本身，對 22 個畫面
 xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
@@ -165,7 +170,8 @@ HermesIOS/
   Features/       Chat / Sessions / Files / Capabilities / Automation / Settings / Preview
 HermesIOSUITests/ 端對端測試
 scripts/          build.sh、build-ipa.sh、mock-gateway.py、verify-ui.sh、
-                 audit-models.py、probe-live.sh、probe-proxy.py、seed-sandbox.py
+                 audit-models.py、audit-writes.py、probe-live.sh、
+                 probe-proxy.py、seed-sandbox.py
 docs/             桌面版畫面盤點、移植契約、截圖
 ```
 

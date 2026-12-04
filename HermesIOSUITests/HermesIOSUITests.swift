@@ -123,9 +123,12 @@ final class HermesIOSUITests: XCTestCase {
     /// where it sends a record — and every one of those only showed up on a
     /// device. This test is the one that would have caught them.
     func testLiveServerCapabilities() throws {
-        guard liveServerReachable() else {
-            throw XCTSkip("start the sandbox dashboard on :8899 (HERMES_DASHBOARD_SESSION_TOKEN)")
-        }
+        // A silent skip is how a real-backend test stops proving anything, so
+        // this one fails loudly instead: the sandbox has to be up.
+        XCTAssertTrue(
+            liveServerReachable(),
+            "真實後端測試需要沙盒閘道器：HERMES_HOME=/tmp/hermes-shape-home HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open"
+        )
         app.terminate()
         app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8898"]
         app.launchEnvironment = [
@@ -220,6 +223,75 @@ final class HermesIOSUITests: XCTestCase {
 
         openTab("檔案")
         shot("live-files")
+    }
+
+    /// A refused call must not sign the user out.
+    ///
+    /// One 401 used to wipe the stored credential and drop back to the sign-in
+    /// screen, which is what made a working sign-in look like "the token never
+    /// saved". The mock refuses one call with the gate's own envelope while the
+    /// refresh token still works, so the app has to renew and carry on.
+    func testRefusedCallKeepsTheSession() throws {
+        guard flakyGatewayReachable() else {
+            throw XCTSkip("start the flaky mock (MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=flaky-token MOCK_PORT=8798)")
+        }
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8798"]
+        // A session the app starts with: the native sign-in ends in a system
+        // auth sheet, which no test can type into.
+        app.launchEnvironment = [
+            // The app's own stored form: `Tokens` uses camelCase properties and
+            // the plain JSON coder, so this is the shape the Keychain holds.
+            "HERMES_AUTH_TOKENS": """
+            {"accessToken":"flaky-token","refreshToken":"rt-flaky","provider":"basic","userID":"u-demo"}
+            """,
+        ]
+        app.launch()
+
+        XCTAssertTrue(
+            app.tabBars.firstMatch.waitForExistence(timeout: 40),
+            "the app never reached the tab shell"
+        )
+
+        // The mock refuses one scoped call; the app has to renew and carry on.
+        sleep(8)
+        shot("refused-call-keeps-session")
+
+        // The account section says which credential is stored and where — the
+        // session must still be there after the refusal.
+        openTab("設定")
+        sleep(2)
+        let connection = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "連線")
+        ).firstMatch
+        if connection.waitForExistence(timeout: 10) {
+            connection.tap()
+            sleep(3)
+            shot("refused-call-account")
+            let stored = app.staticTexts["登入身分"]
+            XCTAssertTrue(
+                stored.waitForExistence(timeout: 10),
+                "401 之後憑證不見了：設定 → 連線 → 帳號沒有顯示登入身分"
+            )
+        }
+
+        let signIn = app.buttons["登入 Hermes"]
+        XCTAssertFalse(
+            signIn.exists,
+            "一次 401 就把使用者踢回登入畫面（憑證被清掉了）"
+        )
+    }
+
+    /// Is the flaky mock listening?
+    private func flakyGatewayReachable() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:8798/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
     }
 
     /// Opens the sign-in page of a live gateway, so the wiring can be checked

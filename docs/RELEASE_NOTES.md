@@ -22,6 +22,9 @@
   現在所有 client 共用同一個工作階段憑證（`HermesCredential`），且**每次請求**都取一次；認證標頭改成官方桌面版那樣**二選一**（有 bearer 就只送 bearer，否則只送 session token）。對真實閘道器實測：技能 44 筆、工具集 26 筆全部顯示。
 - **訊息清單解析失敗**：官方的工作階段訊息 id 是**數字**（`persistence/conversation/messages.py` → `"id": int(self.id)`），App 卻宣告成字串，整個對話詳情拋 `typeMismatch`。新增 `FlexibleID`，字串與數字都收。
 - **這個部署沒有的功能不再報錯**：`/api/webapp-access/*` 與 `/api/desktop-plugins/*` 只在官方定義為瀏覽器／原生桌面面板的面板存在（`SurfacePolicy`），其他部署一律 404。原本這些 404 會以「無法讀取」顯示；現在視為「這個部署沒有這個功能」，安靜隱藏。
+- **切換模型現在真的有效**：`POST /api/model/set` 要求 `scope`（`main` 或 `auxiliary`），App 沒送 → 每次都回 422，模型選擇從來沒生效過。
+- **續期後憑證會送到所有分頁**：工作階段續期原本只更新共用 client，能力與設定分頁仍帶著舊的 bearer，於是又 401 —— 和沒登入時一樣的症狀。
+- **工作階段標題不再變成「未命名對話」**：後端的標題在 `display_name`，App 沒宣告這個欄位，所以 `title` 為 null 的工作階段會掉到預覽文字或「未命名對話」。
 
 ## 一次盤點所有宣告
 
@@ -29,10 +32,14 @@
 
 - `scripts/audit-models.py`：讀出每個 Swift 模型的宣告型別，對真實官方伺服器逐一呼叫端點比對。**31 個端點、0 不符**。
 - `scripts/probe-live.sh`：列出 App 呼叫的每個端點與實際回應碼。
+- `scripts/audit-writes.py`：驗證每個 POST／PUT 的**請求主體**（`scope` 這種必填欄位就是這樣抓出來的）。**24 個寫入端點、0 問題**。
 - `scripts/probe-proxy.py`：記錄 App 實際送出的標頭 —— 技能讀不到就是靠它看出 App 送了憑證、而伺服器忽略它。
 - `scripts/seed-sandbox.py`：用官方 persistence API 寫入真實工作階段與訊息（含數字 id），讓記錄與對話詳情也能實測。
 
-另新增 `testLiveServerCapabilities`：直接對**真實的官方伺服器**跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗。先前只有假閘道器的測試，因為假閘道器「照著 App 想要的形狀」回應，把三個真實缺陷全放過了。
+另新增兩個測試：
+
+- `testLiveServerCapabilities`：直接對**真實的官方伺服器**跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗。先前只有假閘道器的測試，因為假閘道器「照著 App 想要的形狀」回應，把三個真實缺陷全放過了。
+- `testRefusedCallKeepsTheSession`：閘道器以官方封包拒絕一次 scoped 呼叫（refresh token 仍可用），App 必須續期並留在已登入狀態——這正是「登入後被自己登出」的回歸測試。
 
 ## 前幾版累積的修正
 

@@ -51,6 +51,10 @@ SPARSE_FLAGS = os.environ.get("MOCK_SPARSE_FLAGS") == "1"
 # provider that rejected the RT does, so the app must sign out rather than
 # keep retrying with a credential that will never work again.
 DEAD_REFRESH = os.environ.get("MOCK_DEAD_REFRESH") == "1"
+# A gateway whose bearer is rejected once while the refresh token still works:
+# the app must recover instead of signing the user out. This is the case that
+# made a working sign-in look like "the token never saved".
+FLAKY_BEARER = os.environ.get("MOCK_FLAKY_BEARER") == "1"
 # A gateway whose status does not advertise the gate but still refuses scoped
 # calls — the app must fall back to the sign-in screen instead of showing 401s.
 HIDE_AUTH = os.environ.get("MOCK_AUTH_HIDE") == "1"
@@ -593,6 +597,13 @@ import hashlib
 PENDING = {}   # broker -> {challenge, redirect, state}
 ISSUED = {}    # code -> {challenge, redirect, state}
 TOKENS = set() # live access tokens
+# A deployment session token, the way `HERMES_DASHBOARD_SESSION_TOKEN` works on
+# a real gateway: it is accepted on its own and never expires.
+DEPLOYMENT_TOKEN = os.environ.get("MOCK_DEPLOYMENT_TOKEN", "")
+# A signed-in access token a test hands the app, so the app starts with a
+# session instead of the sign-in screen (which no test can complete: the
+# native flow ends in a system auth sheet).
+SIGNED_IN_TOKEN = os.environ.get("MOCK_SIGNED_IN_TOKEN", "")
 TICKETS = set()
 
 
@@ -609,10 +620,21 @@ def bearer_ok(handler) -> bool:
         return True
     if handler is None:
         return False
+    # The real gate reads a bearer first and falls back to the session-token
+    # header only when no bearer was sent, so the mock accepts either — and
+    # never both at once, exactly like the gateway.
     header = handler.headers.get("Authorization") or ""
-    if not header.startswith("Bearer "):
+    if header.startswith("Bearer "):
+        token = header[7:].strip()
+        return token in TOKENS or (bool(SIGNED_IN_TOKEN) and token == SIGNED_IN_TOKEN)
+    token = handler.headers.get("X-Hermes-Session-Token") or ""
+    if not token:
         return False
-    return header[7:].strip() in TOKENS
+    return token in TOKENS or (bool(DEPLOYMENT_TOKEN) and token == DEPLOYMENT_TOKEN)
+
+
+#: Paths whose bearer refusal has already been spent, per path.
+FLAGGED_BEARER_OK: dict = {}
 
 
 def gate_refusal(presented: bool) -> dict:
@@ -2398,6 +2420,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
+    def log_request(self, code="-", size="-"):
+        """The request line, with the credential it carried.
+
+        Which header a client used is the whole point of the flaky mode: a
+        bearer is judged on its own and never falls back to the session-token
+        header, so the two are not interchangeable.
+        """
+        if os.environ.get("MOCK_QUIET"):
+            return
+        auth = self.headers.get("Authorization") or ""
+        token = self.headers.get("X-Hermes-Session-Token") or ""
+        credential = "bearer" if auth else ("session-token" if token else "none")
+        sys.stderr.write(
+            "%s %s %s %s credential=%s\n"
+            % (self.address_string(), self.command, self.path, code, credential)
+        )
+
+
     # -- helpers ---------------------------------------------------------
 
     def read_body(self):
@@ -2426,6 +2466,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Last-Modified", "Fri, 04 Dec 2026 06:00:00 GMT")
         self.end_headers()
+        self.log_request(status)
         if self.command != "HEAD":
             self.wfile.write(data)
 
@@ -2448,6 +2489,12 @@ class Handler(BaseHTTPRequestHandler):
         # A gateway exposed on the network answers `status` publicly and refuses
         # everything else until the caller presents a bearer.
         body = self.read_body() if self.command in ("POST", "PUT", "PATCH", "DELETE") else None
+        if (FLAKY_BEARER and AUTH_ON and path.startswith("/api/")
+                and path not in ("/api/status", "/api/auth/ws-ticket")
+                and bearer_ok(self) and not FLAGGED_BEARER_OK.get(self.path, False)):
+            # Refuse this call once, with the gate's own envelope.
+            FLAGGED_BEARER_OK[self.path] = True
+            return self.respond(401, gate_refusal(True))
         if AUTH_ON and path.startswith("/api/") and path != "/api/status" and not bearer_ok(self):
             presented = bool(self.headers.get("Authorization"))
             return self.respond(401, gate_refusal(presented))

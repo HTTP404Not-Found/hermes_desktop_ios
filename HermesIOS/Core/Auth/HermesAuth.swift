@@ -49,6 +49,16 @@ final class HermesAuth {
     private static let storageKey = "hermes.auth.tokens"
 
     init() {
+        // A test can hand the app a session it cannot obtain here: the native
+        // sign-in ends in a system auth sheet, which no test can type into.
+        // The environment carries the token set instead.
+        if let injected = ProcessInfo.processInfo.environment["HERMES_AUTH_TOKENS"],
+           let data = injected.data(using: .utf8),
+           let seeded = try? JSONDecoder().decode(Tokens.self, from: data) {
+            tokens = seeded
+            state = .signedIn(provider: seeded.provider, userID: seeded.userID)
+            return
+        }
         if let raw = keychain.get(Self.storageKey),
            let data = raw.data(using: .utf8),
            let stored = try? JSONDecoder().decode(Tokens.self, from: data) {

@@ -102,6 +102,8 @@ Enter the address and the token. The token is sent as `Authorization: Bearer` an
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
 MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py       # the sign-in variant
+MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
+  python3 scripts/mock-gateway.py                              # refuses one call, then renews
 
 scripts/verify-ui.sh                                             # UI tests + screenshots
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
@@ -130,6 +132,10 @@ python3 scripts/audit-models.py          # 31 endpoints, 0 mismatches
 
 # 4. every endpoint the app calls, with the real status codes
 sh scripts/probe-live.sh
+
+# 4b. every write endpoint's request body (this is how a missing required
+#     field like `scope` shows up)
+python3 scripts/audit-writes.py
 
 # 5. the app itself, on 22 screens, against that backend
 xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
@@ -177,7 +183,8 @@ HermesIOS/
   Features/       Chat / Sessions / Files / Capabilities / Automation / Settings / Preview
 HermesIOSUITests/ end-to-end tests
 scripts/          build.sh, build-ipa.sh, mock-gateway.py, verify-ui.sh,
-                 audit-models.py, probe-live.sh, probe-proxy.py, seed-sandbox.py
+                 audit-models.py, audit-writes.py, probe-live.sh,
+                 probe-proxy.py, seed-sandbox.py
 docs/             desktop inventories, the port contract, screenshots
 ```
 
