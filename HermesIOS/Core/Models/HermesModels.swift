@@ -1,6 +1,54 @@
 import Foundation
 import SwiftUI
 
+/// A flag the gateway may send as `true`, `1`, `"true"` or null.
+///
+/// Deployments differ: the desktop's own client accepts either shape, and a
+/// real gateway answers `"hidden": 0` for a session. A plain `Bool?` throws a
+/// type mismatch there and takes the whole payload down with it.
+@propertyWrapper
+struct LenientFlag: Codable, Hashable, Sendable {
+    var wrappedValue: Bool?
+
+    init(wrappedValue: Bool? = nil) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            wrappedValue = nil
+            return
+        }
+        if let flag = try? container.decode(Bool.self) {
+            wrappedValue = flag
+            return
+        }
+        if let number = try? container.decode(Int.self) {
+            wrappedValue = number != 0
+            return
+        }
+        if let number = try? container.decode(Double.self) {
+            wrappedValue = number != 0
+            return
+        }
+        if let text = try? container.decode(String.self) {
+            switch text.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "1", "true", "yes", "on": wrappedValue = true
+            case "0", "false", "no", "off", "": wrappedValue = false
+            default: wrappedValue = nil
+            }
+            return
+        }
+        wrappedValue = nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
 // MARK: - Flexible decoding
 
 /// The gateway returns timestamps as ISO-8601 strings, epoch seconds or epoch
@@ -213,12 +261,12 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     var gitBranch: String?
     var gitRepoRoot: String?
     var projectID: String?
-    var archived: Bool?
-    var pinned: Bool?
-    var hidden: Bool?
-    var unread: Bool?
-    var isActive: Bool?
-    var schedulerOwned: Bool?
+    @LenientFlag var archived: Bool?
+    @LenientFlag var pinned: Bool?
+    @LenientFlag var hidden: Bool?
+    @LenientFlag var unread: Bool?
+    @LenientFlag var isActive: Bool?
+    @LenientFlag var schedulerOwned: Bool?
     var cronExecutionID: String?
     var parentSessionID: String?
     var messageCount: Int?
@@ -234,7 +282,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     var endedAt: Date?
     var source: String?
     var profile: String?
-    var isDefaultProfile: Bool?
+    @LenientFlag var isDefaultProfile: Bool?
     var connectionID: String?
     var handoffPlatform: String?
     var handoffState: String?
@@ -269,8 +317,8 @@ struct PaginatedSessions: Codable, Hashable {
 
 struct SidebarSessionSlice: Codable, Hashable {
     var sessions: [SessionInfo]?
-    var failed: Bool?
-    var retry: Bool?
+    @LenientFlag var failed: Bool?
+    @LenientFlag var retry: Bool?
 }
 
 struct SidebarSessionsResponse: Codable, Hashable {
@@ -288,7 +336,7 @@ struct SessionSearchResult: Codable, Identifiable, Hashable {
     var sessionStarted: Date?
     var lastActive: Date?
     var lineageRoot: String?
-    var archived: Bool?
+    @LenientFlag var archived: Bool?
     var title: String?
 
     var id: String { sessionID }
@@ -364,17 +412,17 @@ struct ModelOptionProvider: Codable, Identifiable, Hashable {
     var name: String?
     var models: [String]?
     var totalModels: Int?
-    var isCurrent: Bool?
-    var isUserDefined: Bool?
+    @LenientFlag var isCurrent: Bool?
+    @LenientFlag var isUserDefined: Bool?
     var source: String?
     var aliases: [String]?
     var apiURL: String?
     var authType: String?
-    var authenticated: Bool?
+    @LenientFlag var authenticated: Bool?
     var keyEnv: String?
     var warning: String?
     var featuredModels: [String]?
-    var freeTier: Bool?
+    @LenientFlag var freeTier: Bool?
     var unavailableModels: [String]?
 
     var id: String { slug }
@@ -393,9 +441,9 @@ struct SkillInfo: Codable, Identifiable, Hashable {
     var name: String
     var description: String?
     var category: String?
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     var provenance: String?
-    var locked: Bool?
+    @LenientFlag var locked: Bool?
     var usage: Int?
 
     var id: String { name }
@@ -405,8 +453,8 @@ struct ToolsetInfo: Codable, Identifiable, Hashable {
     var name: String
     var label: String?
     var description: String?
-    var configured: Bool?
-    var enabled: Bool?
+    @LenientFlag var configured: Bool?
+    @LenientFlag var enabled: Bool?
     var tools: [String]?
 
     var id: String { name }
@@ -419,7 +467,7 @@ struct McpServerSummary: Codable, Identifiable, Hashable {
     var command: String?
     var args: [String]?
     var url: String?
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     var tools: [String]?
 
     var id: String { name }
@@ -430,8 +478,8 @@ struct ProfileInfo: Codable, Identifiable, Hashable {
     var path: String?
     var displayName: String?
     var botTitle: String?
-    var hasEnv: Bool?
-    var isDefault: Bool?
+    @LenientFlag var hasEnv: Bool?
+    @LenientFlag var isDefault: Bool?
     var model: String?
     var provider: String?
     var skillCount: Int?
@@ -458,7 +506,7 @@ struct CronJob: Codable, Identifiable, Hashable {
     var scheduleDisplay: String?
     /// `once`, `interval` or `cron`.
     var scheduleKind: String?
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     /// Where a run's result is delivered: `origin`, `local`, a platform…
     var deliver: String?
     var model: String?
@@ -466,18 +514,18 @@ struct CronJob: Codable, Identifiable, Hashable {
     var skills: [String]?
     var skill: String?
     var script: String?
-    var noAgent: Bool?
+    @LenientFlag var noAgent: Bool?
     var profile: String?
     var state: String?
     var repeatTimes: Int?
     var repeatCompleted: Int?
-    var catchUp: Bool?
+    @LenientFlag var catchUp: Bool?
     var contextFrom: [String]?
     var lastRunAt: Date?
     var lastStatus: String?
     var lastError: String?
     var lastDeliveryError: String?
-    var lastRunSilent: Bool?
+    @LenientFlag var lastRunSilent: Bool?
     var failureStreak: Int?
     var nextRunAt: Date?
 
@@ -602,7 +650,7 @@ struct CronDeliveryTarget: Codable, Identifiable, Hashable {
     var id: String
     var name: String?
     var homeEnvVar: String?
-    var homeTargetSet: Bool?
+    @LenientFlag var homeTargetSet: Bool?
 }
 
 // MARK: - Messaging & webhooks
@@ -610,8 +658,8 @@ struct CronDeliveryTarget: Codable, Identifiable, Hashable {
 struct MessagingEnvVarInfo: Codable, Identifiable, Hashable {
     var key: String?
     var description: String?
-    var isSet: Bool?
-    var required: Bool?
+    @LenientFlag var isSet: Bool?
+    @LenientFlag var required: Bool?
 
     var id: String { key ?? UUID().uuidString }
 }
@@ -621,9 +669,9 @@ struct MessagingPlatformInfo: Codable, Identifiable, Hashable {
     var name: String?
     var description: String?
     var docsURL: String?
-    var configured: Bool?
-    var enabled: Bool?
-    var gatewayRunning: Bool?
+    @LenientFlag var configured: Bool?
+    @LenientFlag var enabled: Bool?
+    @LenientFlag var gatewayRunning: Bool?
     var state: String?
     var errorCode: String?
     var errorMessage: String?
@@ -631,9 +679,9 @@ struct MessagingPlatformInfo: Codable, Identifiable, Hashable {
     var homeChannel: String?
     var ingressURL: String?
     var updatedAt: Date?
-    var relayFronted: Bool?
-    var relayExclusive: Bool?
-    var disabledByRelay: Bool?
+    @LenientFlag var relayFronted: Bool?
+    @LenientFlag var relayExclusive: Bool?
+    @LenientFlag var disabledByRelay: Bool?
 
     var displayName: String { name ?? id }
 }
@@ -641,7 +689,7 @@ struct MessagingPlatformInfo: Codable, Identifiable, Hashable {
 struct WebhookRoute: Codable, Identifiable, Hashable {
     var name: String
     var id: String?
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     var path: String?
     var platform: String?
 
@@ -649,7 +697,7 @@ struct WebhookRoute: Codable, Identifiable, Hashable {
 }
 
 struct WebhooksResponse: Codable, Hashable {
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     var baseURL: String?
     var subscriptions: [WebhookRoute]?
 }
@@ -659,27 +707,27 @@ struct WebhooksResponse: Codable, Hashable {
 struct StatusResponse: Codable, Hashable {
     var version: String?
     /// True when the deployment requires a sign-in for scoped endpoints.
-    var authRequired: Bool?
+    @LenientFlag var authRequired: Bool?
     var authProviders: [String]?
     var releaseDate: String?
     var configVersion: Int?
     var hermesHome: String?
     var activeSessions: Int?
-    var gatewayRunning: Bool?
+    @LenientFlag var gatewayRunning: Bool?
     var gatewayState: String?
     var gatewaySharedWith: [String]?
     var gatewayUpdatedAt: Date?
 }
 
 struct WebAccessStatus: Codable, Hashable {
-    var enabled: Bool?
+    @LenientFlag var enabled: Bool?
     var gatewayState: String?
     var gatewayURL: String?
     var lanAddress: String?
     var publicURL: String?
     var port: Int?
     var mode: String?
-    var nousSignedIn: Bool?
+    @LenientFlag var nousSignedIn: Bool?
 
     /// The address an iPhone on the same network should use.
     var phoneURL: String? {
@@ -694,10 +742,10 @@ struct WebAccessStatus: Codable, Hashable {
 struct EnvVarInfo: Codable, Identifiable, Hashable {
     var description: String?
     var category: String?
-    var isSet: Bool?
-    var isPassword: Bool?
+    @LenientFlag var isSet: Bool?
+    @LenientFlag var isPassword: Bool?
     var redactedValue: String?
-    var advanced: Bool?
+    @LenientFlag var advanced: Bool?
     var tools: [String]?
     var url: String?
     var provider: String?
@@ -707,8 +755,8 @@ struct EnvVarInfo: Codable, Identifiable, Hashable {
 }
 
 struct CuratorStatus: Codable, Hashable {
-    var enabled: Bool?
-    var paused: Bool?
+    @LenientFlag var enabled: Bool?
+    @LenientFlag var paused: Bool?
     var intervalHours: Int?
     var lastRunAt: Date?
     var minIdleHours: Int?
@@ -727,13 +775,13 @@ struct LogsResponse: Codable, Hashable {
 }
 
 struct AudioTranscriptionResponse: Codable, Hashable {
-    var ok: Bool?
+    @LenientFlag var ok: Bool?
     var transcript: String?
     var provider: String?
 }
 
 struct AudioSpeakResponse: Codable, Hashable {
-    var ok: Bool?
+    @LenientFlag var ok: Bool?
     var dataURL: String?
     var mimeType: String?
     var provider: String?
@@ -747,18 +795,18 @@ struct HermesConfig: Codable, Hashable {
         var serviceTier: String?
     }
     struct Display: Codable, Hashable {
-        var showReasoning: Bool?
+        @LenientFlag var showReasoning: Bool?
         var platforms: [String]?
         var personality: String?
         var skin: String?
-        var interimAssistantMessages: Bool?
+        @LenientFlag var interimAssistantMessages: Bool?
         var busyInputMode: String?
-        var timestamps: Bool?
-        var toolProgress: Bool?
+        @LenientFlag var timestamps: Bool?
+        @LenientFlag var toolProgress: Bool?
     }
     struct Desktop: Codable, Hashable {
         var fontFamily: String?
-        var repoScanEnabled: Bool?
+        @LenientFlag var repoScanEnabled: Bool?
         var repoScanRoots: [String]?
         var repoScanExcludePaths: [String]?
     }
@@ -768,10 +816,10 @@ struct HermesConfig: Codable, Hashable {
     }
     struct Voice: Codable, Hashable {
         var maxRecordingSeconds: Int?
-        var autoTTS: Bool?
+        @LenientFlag var autoTTS: Bool?
         var stopPhrases: [String]?
-        var thinkingSound: Bool?
-        var bargeIn: Bool?
+        @LenientFlag var thinkingSound: Bool?
+        @LenientFlag var bargeIn: Bool?
         var bargeInThresholdMultiplier: Double?
         var silenceDuration: Double?
     }

@@ -124,6 +124,21 @@ final class HermesIOSUITests: XCTestCase {
         shot("live-login-page")
     }
 
+    /// A gateway that hides its gate still refuses scoped calls; the app has to
+    /// land on the sign-in screen rather than leave 401 banners on every tab.
+    func testRefusedSessionFallsBackToSignIn() throws {
+        guard authGatewayReachable() else {
+            throw XCTSkip("start the gated mock (MOCK_AUTH=1 MOCK_AUTH_HIDE=1 MOCK_PORT=8799)")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8799"]
+        app.launch()
+
+        let signIn = app.buttons["登入 Hermes"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 40), "a refused session did not return to the sign-in screen")
+        shot("refused-session-sign-in")
+    }
+
     // MARK: - Tests
 
     func testSignInWithBrowser() throws {

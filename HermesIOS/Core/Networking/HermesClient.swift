@@ -45,6 +45,9 @@ actor HermesClient {
     private var baseURL: URL?
     private var apiKey: String?
     private var bearerToken: String?
+    /// The last transport error, so a caller that swallowed it with `try?` can
+    /// still tell an empty answer from a refused one.
+    private(set) var lastError: Error?
     private var profile: String?
 
     init() {
@@ -182,8 +185,10 @@ actor HermesClient {
             try validate(response, data: data)
             return data
         } catch let error as HermesError {
+            lastError = error
             throw error
         } catch let error as URLError {
+            lastError = error
             switch error.code {
             case .appTransportSecurityRequiresSecureConnection:
                 throw HermesError.transport("這個伺服器要求 HTTPS。請在位址前面加上 https://，或直接填網域名稱讓 App 自動選用 HTTPS。")
@@ -214,6 +219,7 @@ actor HermesClient {
     }
 
     private func validate(_ response: URLResponse, data: Data) throws {
+        lastError = nil
         guard let http = response as? HTTPURLResponse else {
             throw HermesError.transport("無效的回應")
         }

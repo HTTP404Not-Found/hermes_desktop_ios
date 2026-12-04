@@ -530,16 +530,38 @@ final class HermesStore {
 
     // MARK: - Other resources
 
+    /// A scoped call came back 401: a gated gateway will not answer until the
+    /// user signs in again, so the connection drops back to the sign-in screen
+    /// instead of leaving a wall of "invalid API key" banners on the tabs.
+    private func note(_ error: Error) {
+        if case .unauthorized = (error as? HermesError) {
+            auth.signOut()
+            let hint = "工作階段已過期，請重新登入。"
+            if case .needsSignIn = connection {
+                lastError = hint
+            } else {
+                connection = .needsSignIn(hint)
+            }
+            return
+        }
+        lastError = Self.describe(error)
+    }
+
+
     func loadCapabilities() async {
         isLoadingCapabilities = true
         defer { isLoadingCapabilities = false }
-        async let s: [SkillInfo] = (try? await client.skills()) ?? []
-        async let t: [ToolsetInfo] = (try? await client.toolsets()) ?? []
-        async let m: [McpServerSummary] = (try? await client.mcpServers()) ?? []
+        async let s: [SkillInfo]? = try? await client.skills()
+        async let t: [ToolsetInfo]? = try? await client.toolsets()
+        async let m: [McpServerSummary]? = try? await client.mcpServers()
         let (skills, toolsets, mcp) = await (s, t, m)
-        self.skills = skills
-        self.toolsets = toolsets
-        self.mcpServers = mcp
+        if let skills { self.skills = skills }
+        if let toolsets { self.toolsets = toolsets }
+        if let mcp { self.mcpServers = mcp }
+        // A refusal on all three is a session problem, not three empty lists.
+        if skills == nil, toolsets == nil, mcp == nil {
+            if let error = await client.lastError { note(error) }
+        }
     }
 
     func loadModelInfo() async {
@@ -564,22 +586,22 @@ final class HermesStore {
     }
 
     func loadProfiles() async {
-        profiles = (try? await client.profiles()) ?? []
+        do { profiles = try await client.profiles() } catch { note(error) }
     }
 
     func loadRoutines() async {
-        cronJobs = (try? await client.cronJobs()) ?? []
+        do { cronJobs = try await client.cronJobs() } catch { note(error) }
     }
 
     func loadMessaging() async {
-        messagingPlatforms = (try? await client.messagingPlatforms()) ?? []
-        webhooks = try? await client.webhooks()
+        do { messagingPlatforms = try await client.messagingPlatforms() } catch { note(error) }
+        do { webhooks = try await client.webhooks() } catch { note(error) }
     }
 
     func loadConfig() async {
-        config = try? await client.config()
-        curator = try? await client.curatorStatus()
-        memory = try? await client.memoryStatus()
+        do { config = try await client.config() } catch { note(error) }
+        do { curator = try await client.curatorStatus() } catch { note(error) }
+        do { memory = try await client.memoryStatus() } catch { note(error) }
     }
 
     func setSkillEnabled(_ skill: SkillInfo, enabled: Bool) async {

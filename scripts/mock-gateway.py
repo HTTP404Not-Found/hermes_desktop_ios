@@ -40,6 +40,12 @@ PORT = int(os.environ.get("MOCK_PORT", "8787"))
 # status endpoint advertises a sign-in, every scoped call needs a bearer, and the
 # native PKCE flow is served so the app's login can be exercised end to end.
 AUTH_ON = os.environ.get("MOCK_AUTH") == "1"
+# Some gateways answer session flags as 0/1 instead of true/false; the app has to
+# cope with both, so the mock can reproduce it.
+NUMERIC_FLAGS = os.environ.get("MOCK_NUMERIC_FLAGS") == "1"
+# A gateway whose status does not advertise the gate but still refuses scoped
+# calls — the app must fall back to the sign-in screen instead of showing 401s.
+HIDE_AUTH = os.environ.get("MOCK_AUTH_HIDE") == "1"
 HOST = os.environ.get("MOCK_HOST", "127.0.0.1")
 NOW = datetime.now(timezone.utc)
 LOCK = threading.RLock()
@@ -1118,7 +1124,7 @@ def r_status(m, q, body):
         "gateway_state": "running",
         "gateway_shared_with": ["default"],
         "gateway_updated_at": ago(hours=9),
-        "auth_required": AUTH_ON,
+        "auth_required": AUTH_ON and not HIDE_AUTH,
         "auth_providers": ["basic"] if AUTH_ON else [],
         "auth_flows": ["cookie", "native_pkce"] if AUTH_ON else [],
         "overall": "ok",
@@ -1137,6 +1143,16 @@ def r_web_access(m, q, body):
     }
 
 
+def numeric_flags(row):
+    if not NUMERIC_FLAGS:
+        return row
+    out = dict(row)
+    for key in ("archived", "pinned", "hidden", "unread", "is_active", "scheduler_owned", "is_default_profile"):
+        if isinstance(out.get(key), bool):
+            out[key] = 1 if out[key] else 0
+    return out
+
+
 def r_sessions(m, q, body):
     archived = (q.get("archived", ["exclude"])[0] or "exclude").lower()
     rows = list(STATE["sessions"])
@@ -1147,7 +1163,7 @@ def r_sessions(m, q, body):
     rows.sort(key=lambda r: r["last_active"], reverse=True)
     limit = int(q.get("limit", ["40"])[0])
     offset = int(q.get("offset", ["0"])[0])
-    page = rows[offset:offset + limit]
+    page = [numeric_flags(row) for row in rows[offset:offset + limit]]
     return 200, {
         "sessions": page,
         "total": len(rows),
