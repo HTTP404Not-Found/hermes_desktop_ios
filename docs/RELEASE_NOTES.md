@@ -1,16 +1,4 @@
-# Hermes for iOS 1.0.1
-
-修正登入路徑上兩個會讓連線直接失敗的問題。
-
-## 1.0.1
-
-- **裸網域現在走 HTTPS**：輸入 `hermes.example.com` 原本會被補成 `http://`，iOS 的 ATS 因此拒絕連線。本機與私有網段仍用 HTTP。
-- **授權網址的查詢字串改為完整百分比編碼**：`redirect_uri=http://127.0.0.1:…` 的字面會被 openresty 之類的代理當成 SSRF 而回 403，編碼後可正常取得登入頁。
-- ATS 失敗時給出可讀的說明，而不是原始英文錯誤。
-
-驗證：以裸網域對真實閘道器（HTTPS + openresty）開啟登入頁，畫面正常載入帳號密碼表單。
-
-## 1.0.0
+# Hermes for iOS 1.0
 
 把 Hermes desktop 移植到 iPhone 與 iPad 的第一個版本。
 
@@ -23,6 +11,16 @@
 - **自動化**：例程（含範本與執行記錄）、訊息平台、Webhooks、收件匣、記憶圖譜、指令中心
 - **設定**：連線、供應商、外觀、模型、語音、記憶、委派、外掛、用量、進階、診斷、關於
 - **連線**：公開閘道器的 native PKCE 登入（系統瀏覽器登入、loopback 回呼、權杖存 Keychain）、部署權杖、同機免憑證
+
+## 登入相關修正
+
+這一版修掉三個會讓連線直接失敗的問題：
+
+- **裸網域改用 HTTPS**：輸入 `hermes.example.com` 原本會補成 `http://`，被 iOS 的 App Transport Security 拒絕。本機與私有網段仍用 HTTP。
+- **授權網址完整百分比編碼**：`redirect_uri=http://127.0.0.1:…` 的字面會被 openresty 之類的代理判定為 SSRF 而回 403，編碼後可正常取得登入頁。
+- **ATS 失敗訊息改為可讀說明**，不再顯示原始英文錯誤。
+
+實測：以裸網域對真實閘道器（HTTPS + openresty）開啟登入頁，帳號密碼表單正常載入。
 
 ## 安裝
 
@@ -39,6 +37,7 @@
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
 - 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 8 項 UI 測試，涵蓋每個分頁、串流回覆、核准與澄清、對話詳情、檔案四段
 - 介面：iPhone 17 與 iPad mini 皆確認可正常排版
+- 登入：對真實閘道器確認登入頁可載入；權杖交換與 socket 票證以腳本對假閘道器驗證（含授權碼重播會被拒）
 
 ## 已知限制
 
