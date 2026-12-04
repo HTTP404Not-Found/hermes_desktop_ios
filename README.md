@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="No dependencies">
-<img src="https://img.shields.io/badge/UI%20tests-8%20passing-00C853?style=for-the-badge" alt="8 UI tests passing">
+<img src="https://img.shields.io/badge/UI%20tests-12%20passing-00C853?style=for-the-badge" alt="12 UI tests passing">
 
 </div>
 
@@ -149,7 +149,7 @@ xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
 forwards them to the real backend unchanged — it is how "the app sent a
 credential and the server ignored it" became visible.
 
-Current status: the app builds clean, all 11 UI tests pass on iPhone 17 against
+Current status: the app builds clean, all 12 UI tests pass on iPhone 17 against
 the mock, and the real-backend test passes across 22 screens. The iPad layout
 was checked the same way. The browser sign-in is verified against the mock with
 a scripted flow (authorize → login → code → token → bearer call → socket

@@ -267,7 +267,11 @@ actor HermesClient {
     /// also covers the ordering: a screen's client is configured before the
     /// sign-in completes, so a value captured at configure time would be empty.
     private func credential() async -> String? {
-        await HermesCredential.shared.current()
+        // The shared slot is what every screen reads, so a session renewed
+        // anywhere reaches all of them; this client's own value is the
+        // fallback for a client that was pointed at a session directly.
+        if let shared = await HermesCredential.shared.current() { return shared }
+        return bearerToken
     }
 
     private func applyAuth(to request: inout URLRequest) async {

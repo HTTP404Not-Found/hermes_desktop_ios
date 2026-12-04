@@ -202,6 +202,16 @@ struct ConnectionSettingsView: View {
                 systemImage: "bolt.horizontal.circle.fill",
                 tint: connectionTint
             )
+
+            // The HTTP connection and the chat socket are separate: a gateway
+            // can answer every call and still refuse the upgrade, and the
+            // chat screen needs the socket.
+            SettingsValueRow(
+                title: "即時連線",
+                value: store.isSocketConnected ? "已連線" : "未連線",
+                systemImage: store.isSocketConnected ? "dot.radiowaves.left.and.right" : "bolt.slash",
+                tint: store.isSocketConnected ? Palette.live : Palette.textTertiary
+            )
         } header: {
             SettingsSectionLabel(title: "伺服器")
         } footer: {

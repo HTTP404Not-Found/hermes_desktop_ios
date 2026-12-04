@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="無第三方相依">
-<img src="https://img.shields.io/badge/UI%20tests-8%20passing-00C853?style=for-the-badge" alt="8 項 UI 測試通過">
+<img src="https://img.shields.io/badge/UI%20tests-12%20passing-00C853?style=for-the-badge" alt="12 項 UI 測試通過">
 
 </div>
 
@@ -143,7 +143,7 @@ xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
 
 `scripts/probe-proxy.py` 會記下 App 實際送出的標頭並原樣轉發給真實後端——「App 有送憑證、但伺服器不看它」就是這樣才看出來的。
 
-目前狀態：建置乾淨，11 項 UI 測試在 iPhone 17 上對假閘道器全數通過，對真實後端的 22 個畫面測試也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
+目前狀態：建置乾淨，12 項 UI 測試在 iPhone 17 上對假閘道器全數通過，對真實後端的 22 個畫面測試也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
 
 ## 打包 IPA
 

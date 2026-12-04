@@ -26,6 +26,9 @@ final class HermesStore {
 
     // Connection
     private(set) var connection: ConnectionState = .unconfigured
+    /// Whether the gateway's WebSocket is up. The HTTP connection can be fine
+    /// while the socket is not, and the chat screen needs both.
+    private(set) var isSocketConnected = false
     private(set) var lastError: String?
     private(set) var serverStatus: StatusResponse?
     private(set) var lanAddress: String?
@@ -129,6 +132,7 @@ final class HermesStore {
             // The desktop keeps the socket open from the start so a resumed
             // session's pending prompts arrive without a first message.
             try? await socket.connect()
+            isSocketConnected = await socket.isConnected
             await loadAll()
         } catch {
             connection = .failed(Self.describe(error))

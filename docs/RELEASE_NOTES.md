@@ -22,6 +22,7 @@
   現在所有 client 共用同一個工作階段憑證（`HermesCredential`），且**每次請求**都取一次；認證標頭改成官方桌面版那樣**二選一**（有 bearer 就只送 bearer，否則只送 session token）。對真實閘道器實測：技能 44 筆、工具集 26 筆全部顯示。
 - **訊息清單解析失敗**：官方的工作階段訊息 id 是**數字**（`persistence/conversation/messages.py` → `"id": int(self.id)`），App 卻宣告成字串，整個對話詳情拋 `typeMismatch`。新增 `FlexibleID`，字串與數字都收。
 - **回應不再被快取**：官方閘道的 JSON 回應沒有快取標頭，`URLSession` 會啟發式把它們存到磁碟——於是 App 可能讀到**登入前**的 `/api/status`，明明已經登入卻仍顯示「需要登入」；能力清單、設定也可能是舊的。桌面版的 client 從不快取（Node 的 fetch 沒有快取），現在 iOS 端也不快取。
+- **設定頁看得出即時連線**：HTTP 連線與聊天用的 WebSocket 是兩件事——閘道器可以回應每個請求卻拒絕升級。設定 → 連線新增「即時連線」一列，兩者分開顯示。
 - **一個端點被拒不會再把整個 App 丟回登入畫面**：先前任何一個 scoped 端點回 401，只要沒有瀏覽器工作階段，就會跳回登入畫面——即使部署權杖還是好好的、技能只是被拒。現在有憑證時只顯示錯誤，沒有憑證才真的需要登入。
 - **這個部署沒有的功能不再報錯**：`/api/webapp-access/*` 與 `/api/desktop-plugins/*` 只在官方定義為瀏覽器／原生桌面面板的面板存在（`SurfacePolicy`），其他部署一律 404。原本這些 404 會以「無法讀取」顯示；現在視為「這個部署沒有這個功能」，安靜隱藏。
 - **切換模型現在真的有效**：`POST /api/model/set` 要求 `scope`（`main` 或 `auxiliary`），App 沒送 → 每次都回 422，模型選擇從來沒生效過。
@@ -83,10 +84,10 @@
 ## 驗證
 
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
-- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 9 項 UI 測試，涵蓋每個分頁、串流回覆、核准與澄清、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入
-- **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.1）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）
+- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 12 項 UI 測試，涵蓋每個分頁、串流回覆、核准與澄清、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
+- **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.6）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）
 - 缺欄位回歸：`MOCK_SPARSE_FLAGS=1` 的假閘道器會移除 `scheduler_owned` / `is_active` / `pinned`，用來證明缺少旗標鍵不會再讓列表解析失敗
-- 宣告盤點：`scripts/audit-models.py` 對本機官方伺服器（`hermes serve`，v0.23.1）實測 25 個端點，0 個型別不符；需要工作階段或路徑參數的端點會列為「未比對」，不會默默略過
+- 宣告盤點：`scripts/audit-models.py` 對本機官方伺服器（`hermes dashboard`，v0.23.6）實測 31 個端點，0 個型別不符；需要工作階段或路徑參數的端點會列為「未比對」，不會默默略過
 - 401 封包：假閘道器現在回傳與官方 middleware 相同的 `{"error", "detail", "reason", "login_url"}` 封包
 - 介面：iPhone 17 與 iPad mini 皆確認可正常排版
 - 契約核對：`scheduler_owned` 由 `cron_run_scheduler_owned()` 決定、非 cron 工作階段不回傳；401／403 語意、`/auth/native/token`、`/auth/native/refresh`、`/api/auth/ws-ticket` 的欄位與狀態碼皆對照 `.reference/hermes-agent` 原始碼確認

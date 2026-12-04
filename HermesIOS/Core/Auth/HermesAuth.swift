@@ -49,9 +49,11 @@ final class HermesAuth {
     private static let storageKey = "hermes.auth.tokens"
 
     init() {
+        #if DEBUG
         // A test can hand the app a session it cannot obtain here: the native
         // sign-in ends in a system auth sheet, which no test can type into.
-        // The environment carries the token set instead.
+        // The environment carries the token set instead. Debug builds only —
+        // a release build must take its session from the sign-in.
         if let injected = ProcessInfo.processInfo.environment["HERMES_AUTH_TOKENS"],
            let data = injected.data(using: .utf8),
            let seeded = try? JSONDecoder().decode(Tokens.self, from: data) {
@@ -64,6 +66,7 @@ final class HermesAuth {
         if UserDefaults.standard.bool(forKey: "hermes.resetAuth") {
             keychain.remove(Self.storageKey)
         }
+        #endif
         if let raw = keychain.get(Self.storageKey),
            let data = raw.data(using: .utf8),
            let stored = try? JSONDecoder().decode(Tokens.self, from: data) {
