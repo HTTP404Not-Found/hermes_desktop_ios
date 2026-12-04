@@ -14,7 +14,8 @@
 #   2. the iPhone connected by cable, trusted, Developer Mode on
 #   (a paid team additionally allows ad-hoc export and longer-lived profiles)
 set -e
-cd /Users/you/Documents/hermes_ios
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
 
 SCHEME="HermesIOS"
 CONFIGURATION="${CONFIGURATION:-Release}"

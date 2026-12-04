@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build HermesIOS for the iOS simulator and print only what matters.
 set -e
-cd /Users/you/Documents/hermes_ios
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
 
 DEVICE="${DEVICE:-iPhone 17}"
 LOG=/tmp/hermes-ios-build.log

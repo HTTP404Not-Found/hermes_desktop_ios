@@ -8,7 +8,8 @@
 # Screenshots land in OUT (default /tmp/hermes-ui-shots) next to the raw result
 # bundle, so two runs can be compared.
 set -e
-cd /Users/you/Documents/hermes_ios
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
 
 DEVICE="${DEVICE:-iPhone 17}"
 OUT="${OUT:-/tmp/hermes-ui-shots}"
