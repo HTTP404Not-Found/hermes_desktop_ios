@@ -127,9 +127,27 @@ final class AppSettings {
     var normalizedServerURL: URL? {
         var raw = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
-        if !raw.hasPrefix("http://") && !raw.hasPrefix("https://") {
-            raw = "http://" + raw
+        if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") {
+            // A public host is almost always TLS; a bare `hermes.example.com`
+            // used to become `http://`, which iOS then refuses to load. Only a
+            // machine on the local network is assumed to speak plain HTTP.
+            raw = (Self.isLocalHost(in: raw) ? "http://" : "https://") + raw
         }
         return URL(string: raw)
+    }
+
+    /// Whether the typed address points at this device or a private network.
+    static func isLocalHost(in raw: String) -> Bool {
+        let host = raw
+            .split(separator: "/").first.map(String.init)?
+            .split(separator: ":").first.map(String.init) ?? raw
+        let lowered = host.lowercased()
+        if lowered == "localhost" || lowered == "127.0.0.1" || lowered == "[::1]" { return true }
+        let parts = lowered.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        if parts[0] == 10 { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        return false
     }
 }

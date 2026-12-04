@@ -91,21 +91,27 @@ final class HermesAuth {
             )
 
             guard var components = URLComponents(
-                    url: baseURL.appendingPathComponent("/auth/native/authorize"),
-                    resolvingAgainstBaseURL: false
-                  )
-            else {
+                url: baseURL.appendingPathComponent("/auth/native/authorize"),
+                resolvingAgainstBaseURL: false
+            ) else {
                 callbackServer.stop()
                 continuation.resume(throwing: HermesError.transport("無法建立登入網址"))
                 return
             }
-            components.queryItems = [
-                URLQueryItem(name: "provider", value: provider),
-                URLQueryItem(name: "code_challenge", value: challenge),
-                URLQueryItem(name: "code_challenge_method", value: "S256"),
-                URLQueryItem(name: "redirect_uri", value: "http://127.0.0.1:\(port)/callback"),
-                URLQueryItem(name: "state", value: clientState),
+            // The gateway sits behind proxies that treat a literal
+            // `redirect_uri=http://127.0.0.1:…` in the query as an SSRF attempt
+            // and answer 403. Values are percent-encoded here by hand because
+            // URLComponents leaves `/` and `:` alone.
+            let parameters: [(String, String)] = [
+                ("provider", provider),
+                ("code_challenge", challenge),
+                ("code_challenge_method", "S256"),
+                ("redirect_uri", "http://127.0.0.1:\(port)/callback"),
+                ("state", clientState),
             ]
+            components.percentEncodedQuery = parameters
+                .map { "\($0)=\(Self.percentEncoded($1))" }
+                .joined(separator: "&")
             guard let authorizeURL = components.url else {
                 callbackServer.stop()
                 continuation.resume(throwing: HermesError.transport("無法建立登入網址"))
@@ -140,6 +146,13 @@ final class HermesAuth {
         session.prefersEphemeralWebBrowserSession = false
         webSession = session
         session.start()
+    }
+
+    /// RFC 3986 unreserved characters only, so a proxy sees no scheme or path
+    /// separators in a query value.
+    private static func percentEncoded(_ value: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
     }
 
     // MARK: - Tokens

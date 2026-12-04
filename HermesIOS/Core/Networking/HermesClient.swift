@@ -185,6 +185,8 @@ actor HermesClient {
             throw error
         } catch let error as URLError {
             switch error.code {
+            case .appTransportSecurityRequiresSecureConnection:
+                throw HermesError.transport("這個伺服器要求 HTTPS。請在位址前面加上 https://，或直接填網域名稱讓 App 自動選用 HTTPS。")
             case .cannotFindHost, .cannotConnectToHost, .notConnectedToInternet,
                  .networkConnectionLost, .timedOut:
                 throw HermesError.unreachable(baseURL.host ?? baseURL.absoluteString)

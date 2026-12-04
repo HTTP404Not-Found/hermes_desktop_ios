@@ -1,4 +1,16 @@
-# Hermes for iOS 1.0.0
+# Hermes for iOS 1.0.1
+
+修正登入路徑上兩個會讓連線直接失敗的問題。
+
+## 1.0.1
+
+- **裸網域現在走 HTTPS**：輸入 `hermes.example.com` 原本會被補成 `http://`，iOS 的 ATS 因此拒絕連線。本機與私有網段仍用 HTTP。
+- **授權網址的查詢字串改為完整百分比編碼**：`redirect_uri=http://127.0.0.1:…` 的字面會被 openresty 之類的代理當成 SSRF 而回 403，編碼後可正常取得登入頁。
+- ATS 失敗時給出可讀的說明，而不是原始英文錯誤。
+
+驗證：以裸網域對真實閘道器（HTTPS + openresty）開啟登入頁，畫面正常載入帳號密碼表單。
+
+## 1.0.0
 
 把 Hermes desktop 移植到 iPhone 與 iPad 的第一個版本。
 

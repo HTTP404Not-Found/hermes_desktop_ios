@@ -95,6 +95,35 @@ final class HermesIOSUITests: XCTestCase {
         return reachable
     }
 
+    /// Opens the sign-in page of a live gateway, so the wiring can be checked
+    /// against a real deployment without typing anyone's credentials.
+    func testLiveGatewayShowsLoginPage() throws {
+        guard let url = ProcessInfo.processInfo.environment["HERMES_LIVE_URL"], !url.isEmpty else {
+            throw XCTSkip("set HERMES_LIVE_URL to check a live gateway's login page")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", url]
+        app.launch()
+
+        let signIn = app.buttons["登入 Hermes"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 45), "the app did not ask for a sign-in")
+        shot("live-sign-in-required")
+        signIn.tap()
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["繼續", "Continue"] {
+            let button = springboard.buttons[label]
+            if button.waitForExistence(timeout: 15) {
+                button.tap()
+                break
+            }
+        }
+        // The login page is rendered by the system auth sheet; give it time to
+        // load, then capture whatever is on screen.
+        sleep(10)
+        shot("live-login-page")
+    }
+
     // MARK: - Tests
 
     func testSignInWithBrowser() throws {
