@@ -59,6 +59,11 @@ final class HermesAuth {
             state = .signedIn(provider: seeded.provider, userID: seeded.userID)
             return
         }
+        // The simulator's keychain outlives one test run, so a test that needs
+        // no session says so and starts from a clean store.
+        if UserDefaults.standard.bool(forKey: "hermes.resetAuth") {
+            keychain.remove(Self.storageKey)
+        }
         if let raw = keychain.get(Self.storageKey),
            let data = raw.data(using: .utf8),
            let stored = try? JSONDecoder().decode(Tokens.self, from: data) {
@@ -257,7 +262,7 @@ final class HermesAuth {
         request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await HermesUncachedSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw HermesError.unauthorized
         }
@@ -297,7 +302,7 @@ final class HermesAuth {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await HermesUncachedSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw HermesError.transport("登入交換沒有回應")
         }

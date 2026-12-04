@@ -26,6 +26,20 @@ if ! curl -sf -o /dev/null "http://127.0.0.1:8787/api/status"; then
   sleep 1.5
 fi
 
+# Three more gateways, one per mode the tests need: one that hides its gate
+# and refuses everything, one that refuses only the capability calls, and one
+# that refuses a single call so the app has to recover from it.
+start_mock() {
+  port="$1"; shift
+  if curl -sf -o /dev/null "http://127.0.0.1:$port/api/status"; then return; fi
+  env "$@" MOCK_PORT="$port" python3 scripts/mock-gateway.py > "/tmp/mock-$port.log" 2>&1 &
+  sleep 1.5
+}
+
+start_mock 8799 MOCK_AUTH=1 MOCK_AUTH_HIDE=1
+start_mock 8797 MOCK_AUTH=1 MOCK_DENY_CAPABILITIES=1 MOCK_DEPLOYMENT_TOKEN=t
+start_mock 8798 MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=flaky-token
+
 xcodebuild test \
   -project HermesIOS.xcodeproj \
   -scheme HermesIOS \

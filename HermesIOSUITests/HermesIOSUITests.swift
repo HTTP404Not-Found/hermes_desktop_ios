@@ -130,10 +130,13 @@ final class HermesIOSUITests: XCTestCase {
             "真實後端測試需要沙盒閘道器：HERMES_HOME=/tmp/hermes-shape-home HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open"
         )
         app.terminate()
-        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8898"]
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8899"]
         app.launchEnvironment = [
             "HERMES_API_KEY": ProcessInfo.processInfo.environment["HERMES_LIVE_TOKEN"] ?? "audit-token-123",
         ]
+        // Without a credential the capability calls are refused — the very
+        // failure this test exists to catch. `HERMES_LIVE_BREAK` runs it on
+        // purpose, to prove the assertion can fail at all.
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "never reached the tab shell")
 
@@ -144,15 +147,21 @@ final class HermesIOSUITests: XCTestCase {
         // of data, so the assertion is on the absence of the error state — the
         // row elements themselves are rendered in ways the tree varies.
         func assertNoLoadError(_ screen: String, timeout: TimeInterval = 20) {
-            let failure = app.staticTexts["無法讀取"]
+            // The titles are "無法讀取技能", "無法讀取工具集" and so on — an
+            // exact match on "無法讀取" would never fire and the assertion
+            // would prove nothing.
+            let failure = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@", "無法讀取")
+            ).firstMatch
             XCTAssertFalse(
                 failure.waitForExistence(timeout: timeout),
-                "\(screen) 顯示讀取失敗：真實閘道器有資料，但 App 沒讀到"
+                "\(screen) 顯示讀取失敗：真實閘道器有資料，但 App 沒讀到（\(failure.exists ? failure.label : "")）"
             )
         }
 
         visit("技能", as: "live-skills")
         assertNoLoadError("技能")
+
 
         visit("工具集", as: "live-toolsets")
         assertNoLoadError("工具集")
@@ -225,6 +234,52 @@ final class HermesIOSUITests: XCTestCase {
         shot("live-files")
     }
 
+    /// The load-error state must be detectable.
+    ///
+    /// `assertNoLoadError` guards every capability screen against a gateway
+    /// that has data but an app that cannot read it — it looks for a title
+    /// starting with "無法讀取". An exact match on "無法讀取" would never fire
+    /// and the guard would prove nothing, so this test points the app at a
+    /// gateway that refuses the capability calls and requires the error state
+    /// to be there.
+    func testLoadErrorStateIsVisible() throws {
+        guard deniedGatewayReachable() else {
+            throw XCTSkip("start the denying mock (MOCK_AUTH=1 MOCK_DENY_CAPABILITIES=1 MOCK_DEPLOYMENT_TOKEN=t MOCK_PORT=8797)")
+        }
+        app.terminate()
+        // The simulator's keychain keeps a session from an earlier test, and
+        // a stale bearer would change what this test measures.
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8797", "-hermes.resetAuth", "1"]
+        app.launchEnvironment = ["HERMES_API_KEY": "t"]
+        app.launch()
+
+        if !app.tabBars.firstMatch.waitForExistence(timeout: 40) {
+            // The app is not in the shell: read the trace it left on the
+            // connection screen to see where the sequence stopped.
+            let trace = app.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "configure")
+            ).firstMatch
+            XCTFail("App 沒有進入主畫面（trace: \(trace.exists ? trace.label : "沒有紀錄")）")
+        }
+        // The refusal has to reach the user, and the banner dismisses itself
+        // after five seconds — so it is looked for right away.
+        let banner = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "拒絕了目前的憑證")
+        ).firstMatch
+        XCTAssertTrue(
+            banner.waitForExistence(timeout: 40),
+            "讀取失敗沒有顯示出來：這個比對條件抓不到東西，於是其他畫面的斷言都是空的"
+        )
+        shot("load-error-state")
+
+        // And the app must not throw the user back to the sign-in screen for
+        // one refused endpoint — the deployment token is still the credential.
+        XCTAssertFalse(
+            app.buttons["登入 Hermes"].exists,
+            "一個端點被拒就把整個 App 丟回登入畫面"
+        )
+    }
+
     /// A refused call must not sign the user out.
     ///
     /// One 401 used to wipe the stored credential and drop back to the sign-in
@@ -281,6 +336,19 @@ final class HermesIOSUITests: XCTestCase {
         )
     }
 
+    /// Is the mock that refuses the capability calls listening?
+    private func deniedGatewayReachable() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:8797/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
+    }
+
     /// Is the flaky mock listening?
     private func flakyGatewayReachable() -> Bool {
         guard let url = URL(string: "http://127.0.0.1:8798/api/status") else { return false }
@@ -330,7 +398,7 @@ final class HermesIOSUITests: XCTestCase {
             throw XCTSkip("start the gated mock (MOCK_AUTH=1 MOCK_AUTH_HIDE=1 MOCK_PORT=8799)")
         }
         app.terminate()
-        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8799"]
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8799", "-hermes.resetAuth", "1"]
         app.launch()
 
         let signIn = app.buttons["登入 Hermes"]

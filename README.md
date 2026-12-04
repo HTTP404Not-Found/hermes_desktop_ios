@@ -149,7 +149,7 @@ xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
 forwards them to the real backend unchanged — it is how "the app sent a
 credential and the server ignored it" became visible.
 
-Current status: the app builds clean, all 9 UI tests pass on iPhone 17 against
+Current status: the app builds clean, all 11 UI tests pass on iPhone 17 against
 the mock, and the real-backend test passes across 22 screens. The iPad layout
 was checked the same way. The browser sign-in is verified against the mock with
 a scripted flow (authorize → login → code → token → bearer call → socket

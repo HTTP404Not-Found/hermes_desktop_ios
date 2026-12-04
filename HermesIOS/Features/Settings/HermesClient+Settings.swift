@@ -57,7 +57,7 @@ extension HermesClient {
         }
         request.httpBody = try HermesCoding.encoder.encode(["key": .string(key)] as [String: HermesValue])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await HermesUncachedSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HermesError.transport("無效的回應") }
         if http.statusCode == 401, HermesGateResponse.namesSessionRefusal(data) {
             throw HermesError.unauthorized

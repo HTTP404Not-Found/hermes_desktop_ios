@@ -86,7 +86,7 @@ extension HermesClient {
             request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
         }
 
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (_, response) = try await HermesUncachedSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HermesError.transport("無效的回應") }
         guard (200..<300).contains(http.statusCode) else {
             throw HermesError.server(status: http.statusCode, body: "")

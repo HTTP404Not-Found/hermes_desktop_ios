@@ -60,6 +60,24 @@ enum HermesGateResponse {
     }
 }
 
+/// The session for the requests that do not go through `HermesClient`.
+///
+/// They talk to the same gateway, so they share its one rule: a live answer
+/// is never served from the disk. `URLSession.shared` caches heuristically
+/// when the gateway sends no cache headers, and a stale `/api/status` kept
+/// saying "this deployment needs a sign-in" after the user had signed in.
+enum HermesUncachedSession {
+    static let shared: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+}
+
 /// The Hermes gateway HTTP API.
 ///
 /// Paths mirror the desktop's own client one-for-one; the base URL is the
@@ -87,6 +105,13 @@ actor HermesClient {
         // spinner: the request is parked until the network "changes" instead of
         // failing. The connect screen needs the failure to say what is wrong.
         config.waitsForConnectivity = false
+        // The gateway's JSON answers carry no cache headers, so URLSession
+        // caches them heuristically — and a cached `/api/status` kept saying
+        // "this deployment needs a sign-in" after the user had signed in.
+        // The desktop's client never caches (Node's fetch has no cache), and a
+        // live gateway's state must never be served from disk either.
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
         config.httpAdditionalHeaders = ["Accept": "application/json"]
         self.session = URLSession(configuration: config)
     }
@@ -604,7 +629,7 @@ actor HermesClient {
             guard let url = URL(string: urlString) else {
                 throw HermesError.decoding("語音回應的音訊位址無效")
             }
-            let (fetched, _) = try await URLSession.shared.data(from: url)
+            let (fetched, _) = try await HermesUncachedSession.shared.data(from: url)
             audio = fetched
         }
         return (audio, response.mimeType ?? "audio/mpeg")

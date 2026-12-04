@@ -604,6 +604,10 @@ DEPLOYMENT_TOKEN = os.environ.get("MOCK_DEPLOYMENT_TOKEN", "")
 # session instead of the sign-in screen (which no test can complete: the
 # native flow ends in a system auth sheet).
 SIGNED_IN_TOKEN = os.environ.get("MOCK_SIGNED_IN_TOKEN", "")
+# Refuse the capability calls while accepting everything else, so the app
+# reaches the capability screens and shows the load error there — the state
+# `assertNoLoadError` exists to catch.
+MOCK_DENY_CAPABILITIES = os.environ.get("MOCK_DENY_CAPABILITIES") == "1"
 TICKETS = set()
 
 
@@ -1187,7 +1191,10 @@ def r_status(m, q, body):
         "gateway_state": "running",
         "gateway_shared_with": ["default"],
         "gateway_updated_at": ago(hours=9),
-        "auth_required": AUTH_ON and not HIDE_AUTH,
+        # A gateway that hands out a deployment token does not need the app to
+        # sign in: the token is the credential. `MOCK_DEPLOYMENT_TOKEN` says
+        # one exists, so the status must not ask for a browser sign-in.
+        "auth_required": AUTH_ON and not HIDE_AUTH and not DEPLOYMENT_TOKEN,
         "auth_providers": ["basic"] if AUTH_ON else [],
         "auth_flows": ["cookie", "native_pkce"] if AUTH_ON else [],
         "overall": "ok",
@@ -2489,6 +2496,10 @@ class Handler(BaseHTTPRequestHandler):
         # A gateway exposed on the network answers `status` publicly and refuses
         # everything else until the caller presents a bearer.
         body = self.read_body() if self.command in ("POST", "PUT", "PATCH", "DELETE") else None
+        if (MOCK_DENY_CAPABILITIES and AUTH_ON and path in (
+                "/api/skills", "/api/tools/toolsets", "/api/mcp/servers",
+                "/api/profiles", "/api/cron/jobs", "/api/messaging/platforms")):
+            return self.respond(401, gate_refusal(True))
         if (FLAKY_BEARER and AUTH_ON and path.startswith("/api/")
                 and path not in ("/api/status", "/api/auth/ws-ticket")
                 and bearer_ok(self) and not FLAGGED_BEARER_OK.get(self.path, False)):

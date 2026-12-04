@@ -74,6 +74,8 @@ final class HermesStore {
     /// The URL the credential was issued for, so a 401 can be renewed against
     /// the same origin without the caller passing settings around.
     @ObservationIgnored private var activeBaseURL: URL?
+    /// The deployment token the connection was made with, if any.
+    @ObservationIgnored private var deploymentToken = ""
     @ObservationIgnored private var isRecoveringSession = false
     @ObservationIgnored private var lastRecoveryAttempt: Date?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -93,11 +95,14 @@ final class HermesStore {
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
         await socket.configure(baseURL: settings.normalizedServerURL, token: settings.apiKey)
         activeBaseURL = settings.normalizedServerURL
+        deploymentToken = settings.apiKey
         guard settings.hasCredentials else {
             connection = .unconfigured
             return
         }
-        if case .connected = connection { return }
+        if case .connected = connection {
+            return
+        }
         connection = .connecting
         // The prompt listeners must be in place before the socket carries a
         // turn, or an approval raised in the first seconds has nowhere to land.
@@ -559,18 +564,34 @@ final class HermesStore {
     /// never deletes it: one refresh is attempted, and if that is refused the
     /// reason is left on screen. The old behaviour — signing out on the first
     /// 401 — is what made a working sign-in look like "the token never saved".
-    private func note(_ error: Error) {
+    private func note(_ error: Error) async {
         guard case .unauthorized = (error as? HermesError) else {
             lastError = Self.describe(error)
             return
         }
         guard auth.isSignedIn else {
-            lastError = "這個伺服器要求登入，目前的請求沒有帶任何憑證。"
-            connection = .needsSignIn("這個伺服器需要登入。")
+            // No browser session — but the deployment token may still be the
+            // credential, and one refused endpoint must not throw the whole
+            // app back to the sign-in screen. Only a request that carried no
+            // credential at all means the session is really over.
+            guard await hasCredential() else {
+                lastError = "這個伺服器要求登入，目前的請求沒有帶任何憑證。"
+                connection = .needsSignIn("這個伺服器需要登入。")
+                return
+            }
+            lastError = "這個伺服器拒絕了目前的憑證（401）。請到設定 → 連線檢查位址與金鑰。"
             return
         }
         lastError = "伺服器拒絕了目前的工作階段（401），正在嘗試續期。"
         Task { await recoverSession() }
+    }
+
+    /// Is there any credential at all — a browser session or a deployment
+    /// token? A refusal only ends the session when there was none.
+    private func hasCredential() async -> Bool {
+        if auth.isSignedIn { return true }
+        if await HermesCredential.shared.current() != nil { return true }
+        return !deploymentToken.isEmpty
     }
 
     /// Ask the gateway for a fresh bearer once per session, then carry on. It
@@ -628,7 +649,7 @@ final class HermesStore {
         if let mcp { self.mcpServers = mcp }
         // A refusal on all three is a session problem, not three empty lists.
         if skills == nil, toolsets == nil, mcp == nil {
-            if let error = await client.lastError { note(error) }
+            if let error = await client.lastError { await note(error) }
         }
     }
 
@@ -654,22 +675,22 @@ final class HermesStore {
     }
 
     func loadProfiles() async {
-        do { profiles = try await client.profiles() } catch { note(error) }
+        do { profiles = try await client.profiles() } catch { await note(error) }
     }
 
     func loadRoutines() async {
-        do { cronJobs = try await client.cronJobs() } catch { note(error) }
+        do { cronJobs = try await client.cronJobs() } catch { await note(error) }
     }
 
     func loadMessaging() async {
-        do { messagingPlatforms = try await client.messagingPlatforms() } catch { note(error) }
-        do { webhooks = try await client.webhooks() } catch { note(error) }
+        do { messagingPlatforms = try await client.messagingPlatforms() } catch { await note(error) }
+        do { webhooks = try await client.webhooks() } catch { await note(error) }
     }
 
     func loadConfig() async {
-        do { config = try await client.config() } catch { note(error) }
-        do { curator = try await client.curatorStatus() } catch { note(error) }
-        do { memory = try await client.memoryStatus() } catch { note(error) }
+        do { config = try await client.config() } catch { await note(error) }
+        do { curator = try await client.curatorStatus() } catch { await note(error) }
+        do { memory = try await client.memoryStatus() } catch { await note(error) }
     }
 
     func setSkillEnabled(_ skill: SkillInfo, enabled: Bool) async {
