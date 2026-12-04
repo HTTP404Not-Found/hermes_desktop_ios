@@ -37,6 +37,8 @@ final class HermesAuth {
 
     private(set) var state: State = .signedOut
     private(set) var tokens: Tokens?
+    /// Why the last exchange or refresh was refused, as the gateway worded it.
+    private(set) var lastFailureDetail: String?
 
     @ObservationIgnored private let keychain = KeychainStore.shared
     @ObservationIgnored private let callbackServer = LoopbackCallbackServer()
@@ -197,6 +199,42 @@ final class HermesAuth {
         return renewed.accessToken
     }
 
+    /// Renew the bearer without sending the user back to the login page.
+    ///
+    /// A scoped call answering 401 is the one moment a refresh is worth trying:
+    /// the gateway may have rotated its secret or restarted since the sign-in.
+    /// Failure is reported, never punished — the credential stays on the device
+    /// until the user signs out themselves.
+    func renew(baseURL: URL) async -> String? {
+        guard let tokens, let refreshToken = tokens.refreshToken else { return nil }
+        do {
+            var renewed = try await refresh(
+                baseURL: baseURL,
+                refreshToken: refreshToken,
+                provider: tokens.provider
+            )
+            // `_bearer_payload` carries no identity, so a rotation must not
+            // erase what the sign-in established.
+            renewed.provider = renewed.provider ?? tokens.provider
+            renewed.userID = renewed.userID ?? tokens.userID
+            store(renewed)
+            state = .signedIn(provider: renewed.provider, userID: renewed.userID)
+            lastFailureDetail = nil
+            return renewed.accessToken
+        } catch {
+            // The desktop's own coordinator treats only a 401 here as a dead
+            // refresh token — the credential is dropped and the user is asked
+            // to sign in again. A 503 (identity provider unreachable) or a
+            // timeout keeps it.
+            if case .unauthorized = (error as? HermesError) {
+                signOut()
+            }
+            lastFailureDetail = (error as? HermesError)?.localizedDescription
+                ?? error.localizedDescription
+            return nil
+        }
+    }
+
     /// A single-use ticket for the socket upgrade. The gateway never reads
     /// `Authorization` on an upgrade, and a ticket only lives 30 seconds, so it
     /// is minted immediately before each connect.
@@ -250,13 +288,27 @@ final class HermesAuth {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 400 {
+        guard let http = response as? HTTPURLResponse else {
+            throw HermesError.transport("登入交換沒有回應")
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            lastFailureDetail = Self.bodyText(data)
             throw HermesError.unauthorized
         }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw HermesError.transport("登入交換失敗")
+        guard (200..<300).contains(http.statusCode) else {
+            // A 400 here is the RFC 6749 reason (`invalid_grant`, a used code, a
+            // verifier mismatch). Keeping the body is the difference between a
+            // diagnosable sign-in and a bare "登入交換失敗".
+            lastFailureDetail = Self.bodyText(data)
+            throw HermesError.server(status: http.statusCode, body: Self.bodyText(data))
         }
+        lastFailureDetail = nil
         return try Self.decodeTokens(data)
+    }
+
+    private static func bodyText(_ data: Data) -> String {
+        let text = String(data: data, encoding: .utf8) ?? ""
+        return String(text.prefix(400))
     }
 
     /// The gateway sends `expires_at` as epoch seconds, sometimes as a string.

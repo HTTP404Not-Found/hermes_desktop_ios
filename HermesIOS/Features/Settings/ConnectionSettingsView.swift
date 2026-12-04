@@ -80,10 +80,38 @@ struct ConnectionSettingsView: View {
                     }
                 }
             }
+
+            // A refusal used to be invisible: the app only said "需要登入" and
+            // the credential silently disappeared. Showing what is stored and
+            // what the gateway answered makes the next report answerable.
+            if store.auth.isSignedIn {
+                HStack(spacing: 10) {
+                    Text("憑證到期")
+                        .font(Typo.body)
+                    Spacer(minLength: 8)
+                    Text(expiryLabel)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+                HStack(spacing: 10) {
+                    Text("儲存位置")
+                        .font(Typo.body)
+                    Spacer(minLength: 8)
+                    Text(KeychainStore.shared.isUsingFallback ? "受保護檔案" : "金鑰圈")
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+            }
+            if let failure = store.auth.lastFailureDetail, !failure.isEmpty {
+                Text(failure)
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.danger)
+                    .lineLimit(4)
+            }
         } header: {
             SettingsSectionLabel(title: "帳號")
         } footer: {
-            Text("登入憑證只存在這台裝置的金鑰圈；登出會一併清除。")
+            Text("登入憑證只留在這台裝置：金鑰圈，或金鑰圈不可用時的受保護檔案。登出會一併清除。")
         }
     }
 
@@ -95,6 +123,16 @@ struct ConnectionSettingsView: View {
             return tokens.provider ?? tokens.userID ?? "已登入"
         }
         return "已登入"
+    }
+
+    /// A gateway may hand out a token with no stated expiry, so "no expiry" is
+    /// a real answer here, not a missing one.
+    private var expiryLabel: String {
+        guard let expires = store.auth.tokens?.expiresAt else { return "伺服器未提供" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hant_TW")
+        formatter.dateFormat = "M/d HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: expires))
     }
 
     // MARK: - Server

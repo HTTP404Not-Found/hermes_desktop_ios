@@ -71,6 +71,11 @@ final class HermesStore {
 
     @ObservationIgnored private let client = HermesClient()
     @ObservationIgnored private let socket = HermesGatewaySocket()
+    /// The URL the credential was issued for, so a 401 can be renewed against
+    /// the same origin without the caller passing settings around.
+    @ObservationIgnored private var activeBaseURL: URL?
+    @ObservationIgnored private var isRecoveringSession = false
+    @ObservationIgnored private var lastRecoveryAttempt: Date?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var promptTask: Task<Void, Never>?
     @ObservationIgnored private var settlementTask: Task<Void, Never>?
@@ -87,6 +92,7 @@ final class HermesStore {
     func configure(with settings: AppSettings) async {
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
         await socket.configure(baseURL: settings.normalizedServerURL, token: settings.apiKey)
+        activeBaseURL = settings.normalizedServerURL
         guard settings.hasCredentials else {
             connection = .unconfigured
             return
@@ -154,6 +160,7 @@ final class HermesStore {
 
     /// Finish the sign-in and load everything the tabs need.
     func completeSignIn(with settings: AppSettings) async {
+        activeBaseURL = settings.normalizedServerURL
         await applyCredential(with: settings)
         guard let baseURL = settings.normalizedServerURL,
               let bearer = await auth.accessToken(baseURL: baseURL)
@@ -545,21 +552,59 @@ final class HermesStore {
 
     // MARK: - Other resources
 
-    /// A scoped call came back 401: a gated gateway will not answer until the
-    /// user signs in again, so the connection drops back to the sign-in screen
-    /// instead of leaving a wall of "invalid API key" banners on the tabs.
+    /// A scoped call came back 401. The credential belongs to the user, so this
+    /// never deletes it: one refresh is attempted, and if that is refused the
+    /// reason is left on screen. The old behaviour — signing out on the first
+    /// 401 — is what made a working sign-in look like "the token never saved".
     private func note(_ error: Error) {
-        if case .unauthorized = (error as? HermesError) {
-            auth.signOut()
-            let hint = "工作階段已過期，請重新登入。"
-            if case .needsSignIn = connection {
-                lastError = hint
-            } else {
-                connection = .needsSignIn(hint)
-            }
+        guard case .unauthorized = (error as? HermesError) else {
+            lastError = Self.describe(error)
             return
         }
-        lastError = Self.describe(error)
+        guard auth.isSignedIn else {
+            lastError = "這個伺服器要求登入，目前的請求沒有帶任何憑證。"
+            connection = .needsSignIn("這個伺服器需要登入。")
+            return
+        }
+        lastError = "伺服器拒絕了目前的工作階段（401），正在嘗試續期。"
+        Task { await recoverSession() }
+    }
+
+    /// Ask the gateway for a fresh bearer once per session, then carry on. It
+    /// is throttled so a gateway that refuses everything cannot turn the tab
+    /// refresh into a refresh storm.
+    private func recoverSession() async {
+        guard let baseURL = activeBaseURL, !isRecoveringSession else { return }
+        if let last = lastRecoveryAttempt, Date().timeIntervalSince(last) < 20 { return }
+        isRecoveringSession = true
+        lastRecoveryAttempt = Date()
+        defer { isRecoveringSession = false }
+
+        guard let bearer = await auth.renew(baseURL: baseURL) else {
+            let refusal = await client.lastRefusalDetail
+            let detail = auth.lastFailureDetail ?? refusal
+            if auth.isSignedIn {
+                // A transient failure (the provider was unreachable) must not
+                // cost the session; the tabs keep whatever they already have.
+                lastError = "工作階段被拒絕，續期暫時失敗。"
+                    + (detail.map { "（\($0.prefix(160))）" } ?? "")
+                return
+            }
+            // The refresh token itself was rejected: nothing on this device can
+            // be made to work again, so the sign-in screen is the honest answer.
+            let hint = "登入已失效，請重新登入。"
+            lastError = hint + (detail.map { "（\($0.prefix(160))）" } ?? "")
+            connection = .needsSignIn(hint)
+            return
+        }
+        await client.setBearerToken(bearer)
+        await socket.setTicketProvider { [weak auth] in
+            guard let auth else { return nil }
+            return try? await auth.webSocketTicket(baseURL: baseURL)
+        }
+        lastError = nil
+        try? await socket.connect()
+        await loadAll()
     }
 
 

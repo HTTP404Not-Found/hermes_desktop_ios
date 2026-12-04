@@ -43,6 +43,14 @@ AUTH_ON = os.environ.get("MOCK_AUTH") == "1"
 # Some gateways answer session flags as 0/1 instead of true/false; the app has to
 # cope with both, so the mock can reproduce it.
 NUMERIC_FLAGS = os.environ.get("MOCK_NUMERIC_FLAGS") == "1"
+# A real 0.21.7 gateway leaves out a session flag it never set — `sessions[0]`
+# on hermes.hwyuan.uk has no `scheduler_owned` at all — so the mock can answer
+# without those keys and the app must still decode the row.
+SPARSE_FLAGS = os.environ.get("MOCK_SPARSE_FLAGS") == "1"
+# A dead refresh token: /auth/native/refresh answers the gate's 401 the way a
+# provider that rejected the RT does, so the app must sign out rather than
+# keep retrying with a credential that will never work again.
+DEAD_REFRESH = os.environ.get("MOCK_DEAD_REFRESH") == "1"
 # A gateway whose status does not advertise the gate but still refuses scoped
 # calls — the app must fall back to the sign-in screen instead of showing 401s.
 HIDE_AUTH = os.environ.get("MOCK_AUTH_HIDE") == "1"
@@ -600,6 +608,29 @@ def bearer_ok(handler) -> bool:
     return header[7:].strip() in TOKENS
 
 
+def gate_refusal(presented: bool) -> dict:
+    """The gated middleware's 401 envelope, verbatim.
+
+    A real gateway answers scoped calls with ``{"error", "detail", "reason",
+    "login_url"}`` and only ``session_expired`` / ``unauthenticated`` mean the
+    session is gone; any other 401 is a per-endpoint permission answer. The app
+    keys on exactly that, so the mock must not send a bare ``{"detail": ...}``.
+    """
+    if presented:
+        return {
+            "error": "session_expired",
+            "detail": "Unauthorized",
+            "reason": "invalid_or_expired_session",
+            "login_url": "/login",
+        }
+    return {
+        "error": "unauthenticated",
+        "detail": "Unauthorized",
+        "reason": "no_session",
+        "login_url": "/login",
+    }
+
+
 def r_native_authorize(m, q, body):
     challenge = q.get("code_challenge", [""])[0]
     method = q.get("code_challenge_method", [""])[0]
@@ -663,6 +694,9 @@ def r_native_refresh(m, q, body):
     body = body or {}
     if not body.get("refresh_token"):
         return 400, {"detail": "refresh_token required"}
+    if DEAD_REFRESH:
+        return 401, {"error": "session_expired",
+                     "detail": "Refresh token expired or invalid; start a new sign-in."}
     access = uuid.uuid4().hex
     TOKENS.add(access)
     return 200, {
@@ -677,7 +711,7 @@ def r_native_refresh(m, q, body):
 
 def r_ws_ticket(m, q, body):
     if not bearer_ok(CURRENT_HANDLER):
-        return 401, {"detail": "Unauthorized"}
+        return 401, gate_refusal(bool(CURRENT_HANDLER and CURRENT_HANDLER.headers.get("Authorization")))
     ticket = uuid.uuid4().hex
     TICKETS.add(ticket)
     return 200, {"ticket": ticket, "ttl_seconds": 30}
@@ -1144,6 +1178,11 @@ def r_web_access(m, q, body):
 
 
 def numeric_flags(row):
+    if SPARSE_FLAGS:
+        out = dict(row)
+        for key in ("scheduler_owned", "is_active", "pinned"):
+            out.pop(key, None)
+        row = out
     if not NUMERIC_FLAGS:
         return row
     out = dict(row)
@@ -2401,7 +2440,8 @@ class Handler(BaseHTTPRequestHandler):
         # everything else until the caller presents a bearer.
         body = self.read_body() if self.command in ("POST", "PUT", "PATCH", "DELETE") else None
         if AUTH_ON and path.startswith("/api/") and path != "/api/status" and not bearer_ok(self):
-            return self.respond(401, {"detail": "Unauthorized"})
+            presented = bool(self.headers.get("Authorization"))
+            return self.respond(401, gate_refusal(presented))
         if AUTH_ON and path.startswith("/auth/") and path != "/auth/native/token" and path != "/auth/native/refresh":
             pass
 

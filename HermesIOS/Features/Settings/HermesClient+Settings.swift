@@ -59,7 +59,9 @@ extension HermesClient {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HermesError.transport("無效的回應") }
-        if http.statusCode == 401 || http.statusCode == 403 { throw HermesError.unauthorized }
+        if http.statusCode == 401, HermesGateResponse.namesSessionRefusal(data) {
+            throw HermesError.unauthorized
+        }
         guard (200..<300).contains(http.statusCode) else {
             throw HermesError.server(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "")
         }

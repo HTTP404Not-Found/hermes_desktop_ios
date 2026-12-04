@@ -49,6 +49,25 @@ struct LenientFlag: Codable, Hashable, Sendable {
     }
 }
 
+extension KeyedDecodingContainer {
+    /// A property wrapper's storage is read with `decode`, which throws
+    /// `keyNotFound` *before* `LenientFlag.init(from:)` can be lenient. A real
+    /// gateway leaves out a flag it has never set — `sessions[0]` on 0.21.7 has
+    /// no `scheduler_owned` at all — and one absent key used to take the whole
+    /// session list down with it. Absent now reads as "not set".
+    func decode(_ type: LenientFlag.Type, forKey key: Key) throws -> LenientFlag {
+        let value: LenientFlag? = try decodeLeniently(type, forKey: key)
+        return value ?? LenientFlag()
+    }
+
+    /// Generic on purpose: inside this body `T` is unknown, so the call lands on
+    /// the standard `decodeIfPresent` instead of the overload above (which
+    /// would recurse forever).
+    private func decodeLeniently<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        try decodeIfPresent(type, forKey: key)
+    }
+}
+
 // MARK: - Flexible decoding
 
 /// The gateway returns timestamps as ISO-8601 strings, epoch seconds or epoch

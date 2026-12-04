@@ -34,6 +34,18 @@ enum HermesError: LocalizedError, Equatable {
 
 // MARK: - Client
 
+/// The gated middleware's 401 body, read the same way the desktop's own SPA
+/// reads it: only `unauthenticated` / `session_expired` mean the session is
+/// gone. Both are the codes `/api/*` refusals carry, next to a `login_url`.
+enum HermesGateResponse {
+    static func namesSessionRefusal(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? String
+        else { return false }
+        return error == "session_expired" || error == "unauthenticated"
+    }
+}
+
 /// The Hermes gateway HTTP API.
 ///
 /// Paths mirror the desktop's own client one-for-one; the base URL is the
@@ -48,6 +60,9 @@ actor HermesClient {
     /// The last transport error, so a caller that swallowed it with `try?` can
     /// still tell an empty answer from a refused one.
     private(set) var lastError: Error?
+    /// What the gateway answered on the last 401, kept so the settings screen
+    /// can show a reason instead of a bare "unauthorized".
+    private(set) var lastRefusalDetail: String?
     private var profile: String?
 
     init() {
@@ -223,10 +238,23 @@ actor HermesClient {
         guard let http = response as? HTTPURLResponse else {
             throw HermesError.transport("無效的回應")
         }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw HermesError.unauthorized
+        if http.statusCode == 401 {
+            // The gate answers every refusal with the same envelope, so the body
+            // is what tells a dead session from one endpoint saying "not you".
+            let body = String(data: data, encoding: .utf8) ?? ""
+            lastRefusalDetail = body
+            if HermesGateResponse.namesSessionRefusal(data) {
+                throw HermesError.unauthorized
+            }
+            // The desktop's own client only treats those codes as a session
+            // problem; a domain-level 401 stays an ordinary error so callers
+            // (and the user) see which endpoint refused.
+            throw HermesError.server(status: 401, body: body)
         }
         guard (200..<300).contains(http.statusCode) else {
+            // 403 is a permission refusal, not a dead session: the credential
+            // is fine and must not be thrown away because one endpoint is out
+            // of reach for this account.
             let body = String(data: data, encoding: .utf8) ?? ""
             throw HermesError.server(status: http.statusCode, body: body)
         }
