@@ -19,6 +19,7 @@ struct ConnectionSettingsView: View {
 
     var body: some View {
         List {
+            accountSection
             serverSection
             webAccessSection
             updateSection
@@ -35,6 +36,65 @@ struct ConnectionSettingsView: View {
             await connection.load()
             await connection.checkForUpdate()
         }
+    }
+
+    // MARK: - Account
+
+    /// Who this device is signed in as. A gated gateway hands out no static
+    /// token, so the session itself is the credential and it needs a way out.
+    private var accountSection: some View {
+        Section {
+            if store.auth.isSignedIn {
+                HStack(spacing: 10) {
+                    Text("登入身分")
+                        .font(Typo.body)
+                    Spacer(minLength: 8)
+                    Text(signedInLabel)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Button(role: .destructive) {
+                    Task { await store.signOutSession() }
+                } label: {
+                    Label("登出", systemImage: "rectangle.portrait.and.arrow.right")
+                        .font(Typo.body)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Text("登入狀態")
+                        .font(Typo.body)
+                    Spacer(minLength: 8)
+                    Text(store.connection.needsSignIn ? "需要登入" : "未登入")
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+
+                if store.connection.needsSignIn {
+                    Button {
+                        Task { await store.configure(with: settings) }
+                    } label: {
+                        Label("前往登入", systemImage: "person.badge.key.fill")
+                            .font(Typo.body)
+                    }
+                }
+            }
+        } header: {
+            SettingsSectionLabel(title: "帳號")
+        } footer: {
+            Text("登入憑證只存在這台裝置的金鑰圈；登出會一併清除。")
+        }
+    }
+
+    private var signedInLabel: String {
+        if let tokens = store.auth.tokens {
+            if let provider = tokens.provider, let user = tokens.userID {
+                return "\(provider) · \(user)"
+            }
+            return tokens.provider ?? tokens.userID ?? "已登入"
+        }
+        return "已登入"
     }
 
     // MARK: - Server

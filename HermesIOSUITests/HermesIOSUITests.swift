@@ -52,7 +52,10 @@ final class HermesIOSUITests: XCTestCase {
     /// Push a row whose title is `title`, screenshot it, then go back.
     @discardableResult
     private func visit(_ title: String, as name: String, timeout: TimeInterval = 8) -> Bool {
-        let label = app.staticTexts[title].firstMatch
+        // A section header can carry the same text as the row inside it, so the
+        // row is addressed as a button first.
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        let label = row.exists ? row : app.staticTexts[title].firstMatch
         guard label.waitForExistence(timeout: timeout) else {
             shot("\(name)-missing")
             return false

@@ -14,6 +14,11 @@ final class HermesStore {
         /// The gateway is up but wants a sign-in; no scoped call will work
         /// until the user completes it.
         case needsSignIn(String)
+
+        var needsSignIn: Bool {
+            if case .needsSignIn = self { return true }
+            return false
+        }
         case failed(String)
 
         var isConnected: Bool { self == .connected }
@@ -135,6 +140,16 @@ final class HermesStore {
         }
         await client.setBearerToken(nil)
         await socket.setTicketProvider(nil)
+    }
+
+    /// Drop the stored tokens and return to the sign-in screen. Without this
+    /// the only way out of a signed-in session was deleting the app.
+    func signOutSession() async {
+        auth.signOut()
+        await client.setBearerToken(nil)
+        await socket.setTicketProvider(nil)
+        await socket.disconnect()
+        connection = .needsSignIn("已登出，請重新登入。")
     }
 
     /// Finish the sign-in and load everything the tabs need.
