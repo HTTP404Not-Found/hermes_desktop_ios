@@ -98,6 +98,130 @@ final class HermesIOSUITests: XCTestCase {
         return reachable
     }
 
+    /// Is a real `hermes dashboard` listening on this Mac? It is the only
+    /// backend that answers the capability endpoints with real data.
+    private func liveServerReachable() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:8899/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
+    }
+
+    /// The one test that uses the official backend instead of the mock.
+    ///
+    ///     HERMES_HOME=/tmp/hermes-shape-home \
+    ///     HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 \
+    ///     hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open &
+    ///
+    /// The mock has been *simpler* than reality more than once — a bool where
+    /// the gateway sends 0/1, a string where it sends an object, a chat id
+    /// where it sends a record — and every one of those only showed up on a
+    /// device. This test is the one that would have caught them.
+    func testLiveServerCapabilities() throws {
+        guard liveServerReachable() else {
+            throw XCTSkip("start the sandbox dashboard on :8899 (HERMES_DASHBOARD_SESSION_TOKEN)")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8898"]
+        app.launchEnvironment = [
+            "HERMES_API_KEY": ProcessInfo.processInfo.environment["HERMES_LIVE_TOKEN"] ?? "audit-token-123",
+        ]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "never reached the tab shell")
+
+        openTab("能力")
+        shot("live-capabilities-hub")
+
+        // The failure this guards against is the app showing an error instead
+        // of data, so the assertion is on the absence of the error state — the
+        // row elements themselves are rendered in ways the tree varies.
+        func assertNoLoadError(_ screen: String, timeout: TimeInterval = 20) {
+            let failure = app.staticTexts["無法讀取"]
+            XCTAssertFalse(
+                failure.waitForExistence(timeout: timeout),
+                "\(screen) 顯示讀取失敗：真實閘道器有資料，但 App 沒讀到"
+            )
+        }
+
+        visit("技能", as: "live-skills")
+        assertNoLoadError("技能")
+
+        visit("工具集", as: "live-toolsets")
+        assertNoLoadError("工具集")
+
+        visit("MCP 伺服器", as: "live-mcp")
+        assertNoLoadError("MCP 伺服器")
+
+        visit("代理", as: "live-agents")
+        assertNoLoadError("代理")
+
+        // Every capability screen, each checked for the error state the mock
+        // never produced.
+        for (title, name) in [
+            ("技能", "skills"),
+            ("工具集", "toolsets"),
+            ("MCP 伺服器", "mcp"),
+            ("代理", "agents"),
+            ("連接器", "connectors"),
+            ("外掛", "plugins"),
+            ("例程", "routines"),
+            ("訊息平台", "messaging"),
+            ("Webhooks", "webhooks"),
+            ("收件匣", "inbox"),
+            ("記憶圖譜", "starmap"),
+            ("指令中心", "command-center"),
+        ] {
+            visit(title, as: "live-capability-\(name)")
+            assertNoLoadError(title)
+        }
+
+        // The settings pages, the same way.
+        openTab("設定")
+        for (title, name) in [
+            ("連線", "connection"),
+            ("供應商", "providers"),
+            ("外觀", "appearance"),
+            ("模型", "model"),
+            ("語音", "voice"),
+            ("記憶", "memory"),
+            ("委派", "delegation"),
+            ("外掛", "plugins"),
+            ("用量", "billing"),
+            ("進階", "advanced"),
+        ] {
+            visit(title, as: "live-setting-\(name)")
+            assertNoLoadError(title)
+        }
+
+        // The session list and its transcript: the seeded rows carry the
+        // integer message ids a `String?` declaration cannot decode.
+        openTab("記錄")
+        shot("live-sessions")
+        assertNoLoadError("記錄")
+
+        // The row shows the conversation's title, falling back to its first
+        // message — the backend stores both `display_name` and `preview`.
+        let session = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "解釋這個專案的架構")
+        ).firstMatch
+        if session.waitForExistence(timeout: 20) {
+            session.tap()
+            sleep(3)
+            shot("live-session-detail")
+            assertNoLoadError("對話詳情")
+        } else {
+            XCTFail("記錄 清單沒有顯示 seed 進去的工作階段")
+        }
+
+        openTab("檔案")
+        shot("live-files")
+    }
+
     /// Opens the sign-in page of a live gateway, so the wiring can be checked
     /// against a real deployment without typing anyone's credentials.
     func testLiveGatewayShowsLoginPage() throws {

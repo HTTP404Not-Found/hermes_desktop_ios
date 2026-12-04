@@ -284,6 +284,17 @@ def main():
     endpoints = parse_client_endpoints()
     print(f"解析到 {len(structs)} 個模型、{len(endpoints)} 個 GET 端點\n")
 
+    # Endpoints whose path carries a parameter, checked with a real id.
+    SESSION_ID = os.environ.get("HERMES_AUDIT_SESSION", "local-ios-seed-0001")
+    PARAMETERISED = [
+        ("/api/sessions/" + SESSION_ID, "SessionInfo"),
+        ("/api/sessions/" + SESSION_ID + "/messages", "SessionMessagesResponse"),
+        ("/api/skills/content?name=apple-notes", "SkillContent"),
+        ("/api/learning/node?id=apple-notes", "SkillLearningNode"),
+        ("/api/tools/toolsets/web/config", "ToolsetConfigResponse"),
+        ("/api/memory/providers/byterover/config", "MemoryProviderConfig"),
+    ]
+
     problems = []
     SKIPPED = []
     checked = 0
@@ -291,11 +302,25 @@ def main():
         element = returns.strip("[]")
         if element not in structs:
             continue
-        query = {"profile": []}
         if "{" in path:
+            # A path with a parameter is checked separately, with a real id.
             continue
         status, body = fetch(path)
         if status not in ("200",):
+            SKIPPED.append((path, status))
+            continue
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            continue
+        checked += 1
+        check(element, path, payload, structs, problems)
+
+    for path, element in PARAMETERISED:
+        if element not in structs:
+            continue
+        status, body = fetch(path)
+        if status != "200":
             SKIPPED.append((path, status))
             continue
         try:

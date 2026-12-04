@@ -77,8 +77,12 @@ extension HermesClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
-        if let apiKey, !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        // The session bearer first, the deployment token second — never both.
+        // The gate reads a presented bearer and stops there, so sending both
+        // makes the deployment token unusable on this route too.
+        if let bearer = await HermesCredential.shared.current(), !bearer.isEmpty {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        } else if let apiKey, !apiKey.isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
         }
 

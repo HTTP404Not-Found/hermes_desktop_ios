@@ -307,7 +307,10 @@ actor HermesGatewaySocket {
         guard let type = params["type"] as? String else { return }
         let payload = params["payload"] as? [String: Any] ?? params
         let sessionID = params["session_id"] as? String ?? ""
-        let generation = params["execution_generation"] as? Int
+        // The gateway sends a number, but the same value travels through the
+        // task table as text before it reaches the wire, so a string has to be
+        // accepted too — a lost generation means every control verb is refused.
+        let generation = Self.integer(params["execution_generation"])
 
         if type == "gateway.ready" {
             isCanonical = (payload["session_authority"] as? Bool) ?? false
@@ -468,30 +471,30 @@ actor HermesGatewaySocket {
         case "message.start":
             return .messageStart(
                 sessionID: sessionID,
-                messageID: payload["turn_id"] as? String ?? "",
+                messageID: Self.text(payload["turn_id"]),
                 generation: generation
             )
 
         case "message.delta":
             // A null text is a segment boundary, not an empty chunk.
-            guard let text = payload["text"] as? String else { return nil }
+            guard let text = Self.eventText(payload) else { return nil }
             return .textDelta(
-                messageID: payload["turn_id"] as? String ?? "",
+                messageID: Self.text(payload["turn_id"]),
                 text: text,
                 segment: payload["segment"] as? Int
             )
 
         case "message.interim":
-            guard let text = payload["text"] as? String else { return nil }
-            return .interimText(messageID: payload["turn_id"] as? String ?? "", text: text)
+            guard let text = Self.eventText(payload) else { return nil }
+            return .interimText(messageID: Self.text(payload["turn_id"]), text: text)
 
         case "reasoning.delta", "thinking.delta":
-            guard let text = payload["text"] as? String else { return nil }
-            return .reasoningDelta(messageID: payload["turn_id"] as? String ?? "", text: text)
+            guard let text = Self.eventText(payload) else { return nil }
+            return .reasoningDelta(messageID: Self.text(payload["turn_id"]), text: text)
 
         case "reasoning.available":
-            guard let text = payload["text"] as? String else { return nil }
-            return .reasoningDelta(messageID: payload["turn_id"] as? String ?? "", text: text)
+            guard let text = Self.eventText(payload) else { return nil }
+            return .reasoningDelta(messageID: Self.text(payload["turn_id"]), text: text)
 
         case "tool.generating":
             return .toolGenerating(name: payload["name"] as? String ?? "tool")
@@ -572,5 +575,36 @@ actor HermesGatewaySocket {
             return hermesError.errorDescription ?? "未知錯誤"
         }
         return error.localizedDescription
+    }
+
+    /// The text of a stream event.
+    ///
+    /// The gateway publishes `{"text": ...}`, but its own reader also accepts
+    /// `delta` and `content`, so a deployment that sends either of those must
+    /// still render. A missing text means a missing reply on screen.
+    static func eventText(_ payload: [String: Any]) -> String? {
+        for key in ["text", "delta", "content"] {
+            if let value = payload[key] as? String { return value }
+        }
+        return nil
+    }
+
+    /// A number the gateway may send as a number or as its text spelling.
+    static func integer(_ any: Any?) -> Int? {
+        switch any {
+        case let value as Int: return value
+        case let value as NSNumber: return value.intValue
+        case let value as String: return Int(value)
+        default: return nil
+        }
+    }
+
+    /// A string the gateway may send as a string or as a number.
+    static func text(_ any: Any?) -> String {
+        switch any {
+        case let value as String: return value
+        case let value as NSNumber: return value.stringValue
+        default: return ""
+        }
     }
 }

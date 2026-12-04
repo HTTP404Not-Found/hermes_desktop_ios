@@ -98,7 +98,14 @@ final class AppSettings {
     init() {
         let d = UserDefaults.standard
         serverURL = d.string(forKey: Keys.serverURL) ?? ""
-        apiKey = KeychainStore.shared.get(Keys.apiKey) ?? ""
+        // The key lives in the Keychain, but a launch argument reaches the
+        // simulator (and a UI test) where no keychain entry exists yet.
+        if let injected = ProcessInfo.processInfo.environment["HERMES_API_KEY"],
+           !injected.isEmpty {
+            apiKey = injected
+        } else {
+            apiKey = KeychainStore.shared.get(Keys.apiKey) ?? ""
+        }
         lastConnectedServer = d.string(forKey: Keys.lastConnectedServer) ?? ""
         colorScheme = ColorSchemePreference(rawValue: d.string(forKey: Keys.colorScheme) ?? "system") ?? .system
         accentID = d.string(forKey: Keys.accent) ?? AccentOption.default.id

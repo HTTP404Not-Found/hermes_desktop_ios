@@ -29,7 +29,13 @@ final class ConnectionSettingsStore {
         do {
             webAccess = try await client.webAccessState()
         } catch {
-            errorMessage = HermesStore.describe(error)
+            // `/api/webapp-access/*` only exists where the gateway serves a
+            // browser app (`SurfacePolicy.web_access`). A plain `serve` or
+            // `dashboard` answers 404, and that is not a failure the user can
+            // act on — the pane is simply not part of this deployment.
+            if !HermesError.isMissingFeature(error) {
+                errorMessage = HermesStore.describe(error)
+            }
         }
     }
 
@@ -406,7 +412,12 @@ final class PluginsSettingsStore {
             self.root = root
             plugins = try await client.desktopPlugins(path: root)
         } catch {
-            errorMessage = HermesStore.describe(error)
+            // Desktop plugins are the native app's own surface
+            // (`SurfacePolicy.desktop_plugins`); a gateway serving a browser
+            // answers 404 and there is nothing to show.
+            if !HermesError.isMissingFeature(error) {
+                errorMessage = HermesStore.describe(error)
+            }
             plugins = []
         }
     }

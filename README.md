@@ -109,7 +109,47 @@ DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 
 `HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, the approval sheet answering, the clarify sheet, session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
 
-Current status: the app builds clean, and all 8 UI tests pass on iPhone 17. The iPad layout was checked the same way. The browser sign-in is verified against the mock with a scripted flow (authorize → login → code → token → bearer call → socket ticket, including a rejected replay); the last leg — typing into the system auth sheet — is not automatable, so the UI test stops at "the login page opened" and is opt-in.
+### Against a real backend
+
+The mock answers the way the app *wants* the payloads, which is exactly how real
+defects survived: a bool where the gateway sends `0`/`1`, a string where it
+sends an object, a chat id where it sends a record. So the app is also driven
+against a real `hermes` backend:
+
+```bash
+# 1. an isolated official gateway (no config, no credentials)
+HERMES_HOME=/tmp/hermes-shape-home \
+  HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 \
+  hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open &
+
+# 2. real sessions and messages to read (the message id is an integer)
+python3 scripts/seed-sandbox.py
+
+# 3. compare every declared model against what the server actually answers
+python3 scripts/audit-models.py          # 31 endpoints, 0 mismatches
+
+# 4. every endpoint the app calls, with the real status codes
+sh scripts/probe-live.sh
+
+# 5. the app itself, on 22 screens, against that backend
+xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
+  -destination "platform=iOS Simulator,name=iPhone 17" \
+  -derivedDataPath /tmp/hermes-ui-dd \
+  -resultBundlePath /tmp/hermes-live.xcresult \
+  -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerCapabilities
+```
+
+`scripts/probe-proxy.py` records the headers the app actually sends and
+forwards them to the real backend unchanged — it is how "the app sent a
+credential and the server ignored it" became visible.
+
+Current status: the app builds clean, all 9 UI tests pass on iPhone 17 against
+the mock, and the real-backend test passes across 22 screens. The iPad layout
+was checked the same way. The browser sign-in is verified against the mock with
+a scripted flow (authorize → login → code → token → bearer call → socket
+ticket, including a rejected replay); the last leg — typing into the system
+auth sheet — is not automatable, so the UI test stops at "the login page opened"
+and is opt-in.
 
 ## Packaging an IPA
 
@@ -136,7 +176,8 @@ HermesIOS/
   DesignSystem/   palette, type, spacing, reusable components (the Portal look)
   Features/       Chat / Sessions / Files / Capabilities / Automation / Settings / Preview
 HermesIOSUITests/ end-to-end tests
-scripts/          build.sh, build-ipa.sh, mock-gateway.py, verify-ui.sh
+scripts/          build.sh, build-ipa.sh, mock-gateway.py, verify-ui.sh,
+                 audit-models.py, probe-live.sh, probe-proxy.py, seed-sandbox.py
 docs/             desktop inventories, the port contract, screenshots
 ```
 

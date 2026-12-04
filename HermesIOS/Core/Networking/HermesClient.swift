@@ -2,6 +2,20 @@ import Foundation
 
 // MARK: - Errors
 
+/// The gateway's own "this route does not exist here" answer.
+///
+/// A 404 is the documented answer for a route the serving surface leaves out
+/// (`SurfacePolicy` in `web_server_surface.py`): `/api/webapp-access/*` and
+/// `/api/desktop-plugins/*` only exist where the gateway serves a browser or
+/// the native app. It is not a failure the user can act on, so callers treat
+/// it as "not available here" instead of an error.
+extension HermesError {
+    static func isMissingFeature(_ error: Error) -> Bool {
+        guard case .server(let status, _)? = error as? HermesError else { return false }
+        return status == 404
+    }
+}
+
 enum HermesError: LocalizedError, Equatable {
     case notConfigured
     case unreachable(String)
@@ -151,7 +165,7 @@ actor HermesClient {
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        applyAuth(to: &request)
+        await applyAuth(to: &request)
         let (data, response) = try await session.data(for: request)
         try validate(response, data: data)
         return data
@@ -188,7 +202,7 @@ actor HermesClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuth(to: &request)
+        await applyAuth(to: &request)
 
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -218,18 +232,32 @@ actor HermesClient {
         }
     }
 
-    private func applyAuth(to request: inout URLRequest) {
-        // A signed-in session speaks only Bearer: the gate rejects the
-        // deployment-token header outright.
-        if let bearerToken, !bearerToken.isEmpty {
-            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+    /// The credential to send, read fresh every time.
+    ///
+    /// A signed-in deployment issues no API key, so the session bearer is the
+    /// only credential there is — and the tab screens that build their own
+    /// client (skills, toolsets, MCP, settings, files) used to carry none of
+    /// it, so every one of those calls came back 401 while the screens sharing
+    /// `HermesStore.client` worked. Reading the shared credential per request
+    /// also covers the ordering: a screen's client is configured before the
+    /// sign-in completes, so a value captured at configure time would be empty.
+    private func credential() async -> String? {
+        await HermesCredential.shared.current()
+    }
+
+    private func applyAuth(to request: inout URLRequest) async {
+        // Either/or, never both: the gate checks a presented bearer first and
+        // never falls back to the session-token header (`middleware.py`,
+        // "The gate consults it only when no bearer was sent"). Sending the
+        // deployment token in both places made every scoped call answer a bare
+        // 401 even though the header alone works — which is why 技能 / 工具集 /
+        // MCP came back Unauthorized. The desktop's own transport does the same
+        // thing: `options.bearer ? Authorization : X-Hermes-Session-Token`.
+        if let bearer = await credential(), !bearer.isEmpty {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             return
         }
         guard let apiKey, !apiKey.isEmpty else { return }
-        // The gateway reads `Authorization: Bearer` or `X-Hermes-Session-Token`;
-        // it does not read `X-Api-Key`, so a phone that only sent that would
-        // look authenticated to itself and unauthorized to the server.
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
     }
 

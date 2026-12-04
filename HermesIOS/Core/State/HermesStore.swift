@@ -137,6 +137,7 @@ final class HermesStore {
         guard let baseURL = settings.normalizedServerURL else { return }
         if auth.isSignedIn {
             let bearer = await auth.accessToken(baseURL: baseURL)
+            await HermesCredential.shared.set(bearer)
             await client.setBearerToken(bearer)
             await socket.setTicketProvider { [weak auth] in
                 guard let auth else { return nil }
@@ -144,6 +145,7 @@ final class HermesStore {
             }
             return
         }
+        await HermesCredential.shared.set(nil)
         await client.setBearerToken(nil)
         await socket.setTicketProvider(nil)
     }
@@ -152,6 +154,7 @@ final class HermesStore {
     /// the only way out of a signed-in session was deleting the app.
     func signOutSession() async {
         auth.signOut()
+        await HermesCredential.shared.set(nil)
         await client.setBearerToken(nil)
         await socket.setTicketProvider(nil)
         await socket.disconnect()

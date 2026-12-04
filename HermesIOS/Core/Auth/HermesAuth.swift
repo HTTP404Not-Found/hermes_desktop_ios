@@ -351,3 +351,22 @@ private final class WebAuthContext: NSObject, ASWebAuthenticationPresentationCon
         return window ?? ASPresentationAnchor()
     }
 }
+
+/// The bearer a gated deployment issued, shared with every client instance.
+///
+/// The tab shell points one `HermesClient` at the session bearer, but the
+/// capability, settings and file screens build their own clients from
+/// `settings.apiKey` — which is empty when the user signed in through the
+/// browser. Those screens then asked a gated gateway with no credential at all
+/// and got 401, which is why 技能 / MCP / 工具集 came back empty while the
+/// screens sharing `HermesStore.client` worked.
+actor HermesCredential {
+    static let shared = HermesCredential()
+    private var bearer: String?
+
+    func set(_ value: String?) {
+        bearer = value?.isEmpty == true ? nil : value
+    }
+
+    func current() -> String? { bearer }
+}

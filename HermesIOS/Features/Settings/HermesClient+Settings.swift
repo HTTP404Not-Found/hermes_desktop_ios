@@ -52,7 +52,7 @@ extension HermesClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            // One header only — a bearer makes the gate ignore the session token.
             request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
         }
         request.httpBody = try HermesCoding.encoder.encode(["key": .string(key)] as [String: HermesValue])

@@ -109,7 +109,36 @@ DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 
 `HermesIOSUITests` 會啟動 App、對假閘道器操作，檢查那些壞掉時不會出聲的地方：串流回覆真的畫出來、核准卡真的送得出去、澄清卡、對話詳情、每個分頁，以及工作區的四個段落。假閘道器也認得提示詞——送「核准」會發核准請求，送「澄清」會問問題，送「失敗」會讓該輪以錯誤結束。
 
-目前狀態：建置乾淨，8 項 UI 測試在 iPhone 17 上全數通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
+### 對真實後端測試
+
+假閘道器是照著 App **想要**的形狀回應的，而真實的缺陷就這樣活了下來：閘道器送 `0`／`1` 的地方宣告成布林、送物件的地方宣告成字串、送記錄的地方宣告成 chat id。所以 App 也會被驅動著對上**真實的** `hermes` 後端：
+
+```bash
+# 1. 起一個隔離的官方閘道器（沒有設定、沒有憑證）
+HERMES_HOME=/tmp/hermes-shape-home \
+  HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 \
+  hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open &
+
+# 2. 寫入真實的工作階段與訊息（訊息 id 是整數）
+python3 scripts/seed-sandbox.py
+
+# 3. 把每個模型宣告與伺服器實際回應逐一比對
+python3 scripts/audit-models.py          # 31 個端點，0 不符
+
+# 4. App 會呼叫的每個端點，以及真實的回應碼
+sh scripts/probe-live.sh
+
+# 5. App 本身，對 22 個畫面
+xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
+  -destination "platform=iOS Simulator,name=iPhone 17" \
+  -derivedDataPath /tmp/hermes-ui-dd \
+  -resultBundlePath /tmp/hermes-live.xcresult \
+  -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerCapabilities
+```
+
+`scripts/probe-proxy.py` 會記下 App 實際送出的標頭並原樣轉發給真實後端——「App 有送憑證、但伺服器不看它」就是這樣才看出來的。
+
+目前狀態：建置乾淨，9 項 UI 測試在 iPhone 17 上對假閘道器全數通過，對真實後端的 22 個畫面測試也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
 
 ## 打包 IPA
 
@@ -135,7 +164,8 @@ HermesIOS/
   DesignSystem/   配色、字體、間距與可重用元件（沿用 Hermes Portal 的視覺）
   Features/       Chat / Sessions / Files / Capabilities / Automation / Settings / Preview
 HermesIOSUITests/ 端對端測試
-scripts/          build.sh、build-ipa.sh、mock-gateway.py、verify-ui.sh
+scripts/          build.sh、build-ipa.sh、mock-gateway.py、verify-ui.sh、
+                 audit-models.py、probe-live.sh、probe-proxy.py、seed-sandbox.py
 docs/             桌面版畫面盤點、移植契約、截圖
 ```
 

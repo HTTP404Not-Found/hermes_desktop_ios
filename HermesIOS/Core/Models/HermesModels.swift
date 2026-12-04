@@ -60,6 +60,13 @@ extension KeyedDecodingContainer {
         return value ?? LenientFlag()
     }
 
+    /// Same protection for `FlexibleID`: a message row always carries an id, but
+    /// a joined row that omits it must not fail the page.
+    func decode(_ type: FlexibleID.Type, forKey key: Key) throws -> FlexibleID {
+        let value: FlexibleID? = try decodeLeniently(type, forKey: key)
+        return value ?? FlexibleID()
+    }
+
     /// Generic on purpose: inside this body `T` is unknown, so the call lands on
     /// the standard `decodeIfPresent` instead of the overload above (which
     /// would recurse forever).
@@ -69,6 +76,48 @@ extension KeyedDecodingContainer {
 }
 
 // MARK: - Flexible decoding
+
+/// An id the gateway spells differently per endpoint.
+///
+/// `TranscriptRow.as_wire_row()` (`persistence/conversation/messages.py`) sends
+/// `"id": int(self.id)` — a JSON number — while session ids and most other
+/// endpoints quote theirs. Declaring `String?` there threw `typeMismatch` and
+/// emptied the whole transcript, so both spellings land here as a string.
+@propertyWrapper
+struct FlexibleID: Codable, Hashable, Sendable {
+    var wrappedValue: String?
+
+    init(wrappedValue: String? = nil) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            wrappedValue = nil
+            return
+        }
+        if let text = try? container.decode(String.self) {
+            wrappedValue = text
+            return
+        }
+        if let number = try? container.decode(Int.self) {
+            wrappedValue = String(number)
+            return
+        }
+        if let number = try? container.decode(Double.self) {
+            wrappedValue = String(Int(number))
+            return
+        }
+        wrappedValue = nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
 
 /// The gateway returns timestamps as ISO-8601 strings, epoch seconds or epoch
 /// milliseconds depending on the endpoint, and optional fields are routinely
@@ -275,6 +324,10 @@ enum FlexibleValue: Codable, Hashable {
 struct SessionInfo: Codable, Identifiable, Hashable {
     var id: String
     var title: String?
+    /// The backend's own label for the conversation (`sessions.display_name`).
+    /// `title` is often null, and without this the list fell back to the
+    /// first message or "未命名對話".
+    var displayName: String?
     var preview: String?
     var cwd: String?
     var gitBranch: String?
@@ -307,10 +360,10 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     var handoffState: String?
 
     var displayTitle: String {
-        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty { return t }
-        let p = (preview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !p.isEmpty { return p }
+        for candidate in [title, displayName, preview] {
+            let text = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return text }
+        }
         return "未命名對話"
     }
 
@@ -382,8 +435,15 @@ struct SessionMessage: Codable, Identifiable, Hashable {
     var toolCallID: String?
     var toolName: String?
     var labels: [String]?
-    var id: String?
-    var rowID: String?
+    /// The wire row's id is an integer (`int(self.id)`), not a string.
+    @FlexibleID var id: String?
+    @FlexibleID var rowID: String?
+    var sessionID: String?
+    @LenientFlag var observed: Bool?
+    @LenientFlag var active: Bool?
+    @LenientFlag var compacted: Bool?
+    var tokenCount: Int?
+    var finishReason: String?
     var timestamp: Date?
 
     var resolvedRole: HermesRole {
