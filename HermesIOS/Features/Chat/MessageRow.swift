@@ -209,6 +209,16 @@ struct ToolResultView: View {
                     Text(result.isError ? "工具回報錯誤" : "工具輸出")
                         .font(Typo.micro)
                         .foregroundStyle(result.isError ? Palette.badgeRed : Palette.textTertiary)
+                    // The headline is what the tool actually produced — the
+                    // page it read, the file it wrote. Without it the row
+                    // says only "工具輸出" and the user has to open it to
+                    // learn anything.
+                    if let headline = result.headline, !headline.isEmpty {
+                        Text(headline)
+                            .font(Typo.micro)
+                            .foregroundStyle(Palette.textSecondary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -216,7 +226,7 @@ struct ToolResultView: View {
             .buttonStyle(.plain)
 
             if expanded {
-                Text(result.output.isEmpty ? "（無輸出）" : result.output)
+                Text(readableOutput)
                     .font(Typo.monoSmall)
                     .foregroundStyle(Palette.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,6 +234,21 @@ struct ToolResultView: View {
             }
         }
         .padding(.leading, 8)
+    }
+
+    /// The output as prose where possible.
+    ///
+    /// A tool that answers with a document — `web_extract` returns a list of
+    /// pages — used to dump the whole JSON into the transcript. The readable
+    /// text is pulled out of it, and the document stays one tap away.
+    private var readableOutput: String {
+        guard !result.output.isEmpty else { return "（無輸出）" }
+        guard let object = try? JSONSerialization.jsonObject(
+            with: Data(result.output.utf8)
+        ) else {
+            return result.output
+        }
+        return ToolOutput.readableText(object) ?? result.output
     }
 }
 

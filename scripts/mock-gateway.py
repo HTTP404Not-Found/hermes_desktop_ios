@@ -55,6 +55,11 @@ DEAD_REFRESH = os.environ.get("MOCK_DEAD_REFRESH") == "1"
 # the app must recover instead of signing the user out. This is the case that
 # made a working sign-in look like "the token never saved".
 FLAKY_BEARER = os.environ.get("MOCK_FLAKY_BEARER") == "1"
+# A gateway that does not stream: the reply arrives whole, in the completion.
+WHOLE_REPLY = os.environ.get("MOCK_WHOLE_REPLY") == "1"
+#: The reply that mode delivers. Its own words, so a test can look for them
+#: without matching anything the composer always shows.
+WHOLE_REPLY_TEXT = "整段回覆：這是一次不串流的回答。"
 # A gateway whose status does not advertise the gate but still refuses scoped
 # calls — the app must fall back to the sign-in screen instead of showing 401s.
 HIDE_AUTH = os.environ.get("MOCK_AUTH_HIDE") == "1"
@@ -639,6 +644,32 @@ def bearer_ok(handler) -> bool:
 
 #: Paths whose bearer refusal has already been spent, per path.
 FLAGGED_BEARER_OK: dict = {}
+
+
+#: The commands the mock offers, in the shape `complete.slash` answers.
+SLASH_COMMANDS = [
+    ("/goal", "設定持續目標，讓 Hermes 跨回合工作直到完成", "command"),
+    ("/subgoal", "為目前目標新增或管理額外條件", "command"),
+    ("/clear", "清空這個對話的畫面", "command"),
+    ("/compact", "壓縮目前的對話脈絡，只留重點", "command"),
+    ("/model", "切換這個對話使用的模型", "command"),
+    ("/personality", "切換助理的人格", "command"),
+    ("/status", "查看連線與工作階段狀態", "command"),
+    ("/memory", "查看或編輯長期記憶", "command"),
+    ("/code-review", "逐檔檢查程式碼變更並指出問題", "skill"),
+    ("/debug", "追查錯誤的根本原因", "skill"),
+]
+
+
+def slash_items(text: str) -> list:
+    """The completions for what the user has typed so far."""
+    query = text.lstrip("/").strip().lower()
+    items = []
+    for name, description, kind in SLASH_COMMANDS:
+        if query and not name.lstrip("/").lower().startswith(query):
+            continue
+        items.append({"text": name, "display": name, "meta": description, "kind": kind})
+    return items
 
 
 def gate_refusal(presented: bool) -> dict:
@@ -1269,7 +1300,20 @@ def r_session_messages(m, q, body):
     sid = m.group("id")
     if not find_session(sid):
         return 404, {"detail": "Session not found"}
-    return 200, {"session_id": sid, "messages": STATE["messages"].get(sid, []), "profile": "default"}
+    messages = STATE["messages"].get(sid, [])
+    # `order=latest` is the newest page, still chronological — what the app
+    # opens a conversation on.
+    limit = int((q.get("limit") or [len(messages)])[0] or len(messages))
+    if (q.get("order") or ["oldest"])[0] == "latest":
+        page = messages[-limit:] if limit else []
+    else:
+        page = messages[:limit]
+    return 200, {
+        "session_id": sid,
+        "messages": page,
+        "profile": "default",
+        "pagination": {"limit": limit, "offset": 0, "order": (q.get("order") or ["oldest"])[0], "returned": len(page)},
+    }
 
 
 def r_session_search(m, q, body):
@@ -2104,6 +2148,53 @@ def read_frame(rfile):
     return opcode, payload
 
 
+#: The gateway's two ids for a session: the durable key (REST and
+#: `session.resume` address it) and the runtime id every session-scoped RPC
+#: takes. They are never the same, and an RPC carrying the stored key is
+#: refused with 4001 — the mock used to echo whatever the client sent, which is
+#: how the app's wrong id survived every test.
+LIVE: dict = {}  # runtime id -> stored key
+
+
+def mint_session(stored=None):
+    """A runtime id for `stored`, minting a durable key when there is none."""
+    runtime = uuid.uuid4().hex[:8]
+    if stored is None:
+        stored = datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6]
+    with LOCK:
+        LIVE[runtime] = stored
+    return runtime, stored
+
+
+#: The params each contract-checked method accepts; anything else is refused.
+CONTRACT_PARAMS = {
+    "client.capabilities": {"server_requests", "desktop_local", "client"},
+    "complete.slash": {"text", "session_id", "profile"},
+    "session.create": {
+        "profile", "request_id", "source", "cwd", "cwd_explicit", "row_cwd", "project_id", "model",
+        "provider", "base_url", "api_key", "toolsets", "reasoning", "max_turns", "ignore_rules",
+        "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks",
+        "pass_session_id", "editor", "title", "hidden", "follow_profile_config", "service_tier",
+        "run_budget", "verbose", "client_env", "client", "idempotency_key", "messages",
+        "parent_session_id",
+    },
+    "session.resume": {
+        "profile", "session_id", "title", "latest", "workspace", "source", "editor", "api_key",
+        "defer_history", "omit_messages", "cols", "display_projection",
+    },
+    "prompt.submit": {
+        "session_id", "text", "display_kind", "interrupted", "queued", "surface", "voice_context",
+        "voice_turn", "title_preview", "truncate_before_user_ordinal", "truncate_before_row_id",
+        "truncate_before_message_id", "confirm_truncate", "confirm_empty_truncate",
+        "confirm_deep_truncate", "rebind_survivor_row_ids",
+    },
+    "session.interrupt": {"session_id", "expected_hosted_task_id", "resume"},
+    "approval.respond": {"session_id", "choice", "all", "request_id", "reason"},
+    "clarify.respond": {"session_id", "execution_generation", "prompt_id", "answer"},
+    "clarify.lock": {"request_id", "question_id", "answer"},
+}
+
+
 class SocketSession:
     """One connected client: frame I/O plus the turn it is streaming."""
 
@@ -2113,8 +2204,35 @@ class SocketSession:
         self.write_lock = threading.Lock()
         self.answers = {}
         self.answer_events = {}
+        self.locked = {}  # clarify request id -> {qid: answer}
+        self.clarify_qids = {}  # clarify request id -> the question ids it asked
         self.turn_cancel = threading.Event()
         self.turn_thread = None
+
+    def refuse_unknown_params(self, request_id, method, params):
+        """The gateway's contract check. An unknown param is refused with 4000
+        before the method runs — that is how `submission_id` was caught."""
+        allowed = CONTRACT_PARAMS.get(method)
+        for name in params:
+            if allowed is not None and name not in allowed:
+                self.error(request_id, 4000, (
+                    f"invalid params for {method}: {name}: Extra inputs are not permitted — "
+                    "the client and the Hermes backend are out of sync (different versions); "
+                    "run `hermes update` and restart both"
+                ))
+                return True
+        return False
+
+    def live_session(self, request_id, method, params):
+        """The stored key of the live session an RPC addresses, or None after
+        refusing it: a session-scoped RPC takes the runtime id, never the key."""
+        runtime = params.get("session_id") or ""
+        with LOCK:
+            stored = LIVE.get(runtime)
+        if stored is None:
+            sys.stderr.write("WS-IN refused %s: session_id=%r is not a live session\n" % (method, runtime))
+            self.error(request_id, 4001, "session not found")
+        return stored
 
     def send(self, payload):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2122,7 +2240,7 @@ class SocketSession:
             self.wfile.write(encode_frame(data))
             self.wfile.flush()
 
-    def event(self, kind, session_id, payload, generation=1):
+    def event(self, kind, session_id, payload):
         sys.stderr.write("WS-OUT event=%s\n" % kind)
         self.send({
             "jsonrpc": "2.0",
@@ -2130,10 +2248,27 @@ class SocketSession:
             "params": {
                 "type": kind,
                 "session_id": session_id,
-                "execution_generation": generation,
                 "payload": payload,
             },
         })
+
+    def complete(self, session_id, turn_id, text=None, **fields):
+        """End the turn the way the gateway does: the assistant row is persisted
+        first, then `message.complete` carries the final text and the outcome."""
+        stored = LIVE.get(session_id)
+        if stored and text:
+            with LOCK:
+                rows = STATE["messages"].setdefault(stored, [])
+                rows.append({
+                    "id": f"{stored}-m{len(rows) + 1}",
+                    "role": "assistant",
+                    "text": text,
+                    "timestamp": iso(NOW),
+                })
+        payload = {"turn_id": turn_id, "status": "complete", **fields}
+        if text is not None:
+            payload["text"] = text
+        self.event("message.complete", session_id, payload)
 
     def result(self, request_id, result):
         self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
@@ -2162,31 +2297,54 @@ class SocketSession:
             self.event("tool.generating", session_id, {"name": "read_file"})
             time.sleep(0.1)
             tool_id = f"tool-{uuid.uuid4().hex[:6]}"
-            self.event("tool.start", session_id, {"tool_id": tool_id, "name": "read_file"})
+            self.event("tool.start", session_id, {
+                "tool_id": tool_id, "name": "read_file", "args": {"path": "HermesModels.swift"}})
             self.event("tool.progress", session_id, {"tool_id": tool_id, "message": "讀取 HermesModels.swift", "percent": 0.5})
             time.sleep(0.25)
+            # The shape the gateway sends: `result` is the tool's answer, parsed
+            # as JSON when it is one, and `summary` is its own one-liner.
+            # `result_text` rides only in verbose mode, so a client that reads
+            # it alone shows an empty row.
             self.event("tool.complete", session_id, {
                 "tool_id": tool_id,
                 "name": "read_file",
-                "result_text": "struct CronJob: Codable, Identifiable, Hashable { … }",
+                "args": {"path": "HermesModels.swift"},
+                "result": {
+                    "path": "HermesModels.swift",
+                    "content": "struct CronJob: Codable, Identifiable, Hashable { … }",
+                    "lines": 412,
+                },
+                "summary": "Read 412 lines from HermesModels.swift",
                 "duration_s": 0.31,
             })
+
+            if WHOLE_REPLY:
+                # A gateway that does not stream: the reply arrives whole, in
+                # the completion. The app has to show it anyway.
+                self.complete(session_id, turn_id, text=WHOLE_REPLY_TEXT)
+                return
 
             words = REPLY.split(" ")
             for index, word in enumerate(words):
                 if self.turn_cancel.is_set():
-                    self.event("message.complete", session_id, {"turn_id": turn_id, "status": "error", "failure_reason": "已中斷"})
+                    self.complete(session_id, turn_id, status="interrupted", failure_reason="已中斷")
                     return
                 self.event("message.delta", session_id, {"turn_id": turn_id, "text": word + (" " if index < len(words) - 1 else ""), "segment": 0})
                 time.sleep(0.03)
 
             if "失敗" in text or "fail" in text.lower():
-                self.event("message.complete", session_id, {"turn_id": turn_id, "status": "error", "error": {"message": "模型回應失敗：上游逾時"}})
+                # The real sequence for a failed turn: a session-level `error`
+                # event, then the completion that explains it. A client that
+                # stops listening at the error never shows the reason.
+                reason = "模型回應失敗：上游逾時"
+                self.event("error", session_id, {"message": reason})
+                self.complete(session_id, turn_id, status="error", error=reason,
+                              text="The request failed. Your message was not answered.\nDetails: " + reason)
                 return
 
             self.event("session.usage", session_id, {"input_tokens": 1820, "output_tokens": 412, "cost_usd": 0.0113})
-            self.event("message.complete", session_id, {"turn_id": turn_id, "status": "ok"})
-        except (BrokenPipeError, ConnectionResetError, ValueError):
+            self.complete(session_id, turn_id, text=REPLY)
+        except (OSError, ValueError):
             pass
 
     def ask_approval(self, session_id, text):
@@ -2204,41 +2362,51 @@ class SocketSession:
         }
         if "事件" in text:
             params["prompt_id"] = request_id
+            params["execution_generation"] = 1
             self.event("approval.request", session_id, params)
         else:
             self.send({"jsonrpc": "2.0", "id": request_id, "method": "approval", "params": params})
 
         answer = self.wait_for_answer(request_id)
         if answer is None:
-            self.event("message.complete", session_id, {"turn_id": "turn", "status": "error", "failure_reason": "核准逾時"})
+            self.complete(session_id, "turn", status="error", failure_reason="核准逾時")
             return False
         choice = (answer.get("result") or {}).get("choice") or answer.get("choice") or "deny"
         if choice == "deny":
-            self.event("message.delta", session_id, {"turn_id": "turn", "text": "好的，我不執行這個動作。", "segment": 0})
-            self.event("message.complete", session_id, {"turn_id": "turn", "status": "ok"})
+            reply = "好的，我不執行這個動作。"
+            self.event("message.delta", session_id, {"turn_id": "turn", "text": reply, "segment": 0})
+            self.complete(session_id, "turn", text=reply)
             return False
         return True
 
     def ask_clarify(self, session_id, text):
         request_id = f"req-{uuid.uuid4().hex[:8]}"
-        params = {
-            "session_id": session_id,
-            "questions": [
-                {"qid": "q1", "question": "要部署到哪個環境？", "choices": ["staging", "production"], "multi_select": False},
-                {"qid": "q2", "question": "需要先跑測試嗎？", "choices": ["是", "否"], "multi_select": False},
-            ],
-        }
+        questions = [
+            {"qid": "q1", "question": "要部署到哪個環境？", "choices": ["staging", "production"], "multi_select": False},
+            {"qid": "q2", "question": "需要先跑測試嗎？", "choices": ["是", "否"], "multi_select": False},
+        ]
+        params = {"session_id": session_id, "questions": questions}
         if "事件" in text:
             params["prompt_id"] = request_id
+            params["execution_generation"] = 1
             self.event("clarify.request", session_id, params)
         else:
             self.send({"jsonrpc": "2.0", "id": request_id, "method": "clarify", "params": params})
+        self.clarify_qids[request_id] = [question["qid"] for question in questions]
 
         answer = self.wait_for_answer(request_id)
         if answer is None:
-            self.event("message.complete", session_id, {"turn_id": "turn", "status": "error", "failure_reason": "澄清逾時"})
+            self.complete(session_id, "turn", status="error", failure_reason="澄清逾時")
             return False
         return True
+
+    def settle(self, request_id, answer):
+        if not request_id:
+            return
+        self.answers[request_id] = answer
+        event = self.answer_events.get(request_id)
+        if event:
+            event.set()
 
     def wait_for_answer(self, request_id, timeout=45):
         event = self.answer_events.setdefault(request_id, threading.Event())
@@ -2293,22 +2461,78 @@ class SocketSession:
                 event.set()
             return
 
+        if method in CONTRACT_PARAMS and self.refuse_unknown_params(request_id, method, params):
+            return
+
         if method == "client.capabilities":
-            self.result(request_id, {"ok": True})
+            self.result(request_id, {"server_requests": ["approval", "clarify"]})
         elif method == "gateway.ping":
             self.result(request_id, {"ok": True, "ts": iso(NOW)})
+        elif method == "complete.slash":
+            self.result(request_id, {"items": slash_items(params.get("text") or ""), "replace_from": 1})
+        elif method == "session.create":
+            # The row is created lazily, on the first prompt — a draft would
+            # otherwise leave an empty session behind.
+            runtime, stored = mint_session()
+            self.result(request_id, {
+                "session_id": runtime,
+                "stored_session_id": stored,
+                "message_count": 0,
+                "messages": [],
+                "info": {"model": "claude-sonnet-4-5", "tools": {}, "skills": {},
+                         "cwd": "/Users/you/Projects/demo", "branch": "main", "lazy": True},
+            })
         elif method == "session.resume":
-            self.result(request_id, {"session_id": params.get("session_id"), "execution_generation": 1, "revision": 1})
+            stored = params.get("session_id") or ""
+            with LOCK:
+                runtime = next((r for r, s in LIVE.items() if s == stored), None)
+                if runtime is None and find_session(stored) is not None:
+                    runtime, _ = mint_session(stored)
+                rows = STATE["messages"].get(stored, [])
+            if runtime is None:
+                self.error(request_id, 4007, "session not found")
+            else:
+                self.result(request_id, {
+                    "session_id": runtime,
+                    "resumed": stored,
+                    "session_key": stored,
+                    "message_count": len(rows),
+                    "messages": [],
+                    "messages_omitted": True,
+                    "running": False,
+                    "status": "idle",
+                    "info": {"model": "claude-sonnet-4-5", "cwd": "/Users/you/Projects/demo", "branch": "main"},
+                })
         elif method == "prompt.submit":
-            self.result(request_id, {"accepted": True, "submission_id": params.get("submission_id")})
-            session_id = params.get("session_id") or "sess-ios-port"
+            stored = self.live_session(request_id, method, params)
+            if stored is None:
+                return
             text = params.get("text") or ""
+            with LOCK:
+                if find_session(stored) is None:
+                    STATE["sessions"].insert(0, make_session(
+                        stored, text[:40] or "新對話", text[:120], "/Users/you/Projects/demo", "main",
+                        "claude-sonnet-4-5", "anthropic", iso(NOW), is_active=True))
+                    STATE["messages"][stored] = []
+                rows = STATE["messages"].setdefault(stored, [])
+                rows.append({
+                    "id": f"{stored}-m{len(rows) + 1}",
+                    "role": "user",
+                    "text": text,
+                    "timestamp": iso(NOW),
+                })
+            self.result(request_id, {"status": "streaming"})
             self.turn_cancel.set()
             if self.turn_thread and self.turn_thread.is_alive():
                 self.turn_thread.join(timeout=1)
-            self.turn_thread = threading.Thread(target=self.run_turn, args=(session_id, text), daemon=True)
+            self.turn_thread = threading.Thread(target=self.run_turn, args=(params["session_id"], text), daemon=True)
             self.turn_thread.start()
-        elif method in ("session.interrupt", "prompt.cancel"):
+        elif method == "session.interrupt":
+            if self.live_session(request_id, method, params) is None:
+                return
+            self.turn_cancel.set()
+            self.result(request_id, {"status": "interrupted"})
+        elif method == "prompt.cancel":
             self.turn_cancel.set()
             self.result(request_id, {"ok": True})
         elif method == "session.foreign.list":
@@ -2342,14 +2566,22 @@ class SocketSession:
                 ))
                 STATE["messages"][new_id] = transcript_for(new_id)
             self.result(request_id, {"session_id": new_id})
-        elif method == "approval.respond" or method == "clarify.respond":
-            key = str(params.get("prompt_id") or params.get("request_id") or "")
-            if key:
-                self.answers[key] = params
-                event = self.answer_events.get(key)
-                if event:
-                    event.set()
-            self.result(request_id, {"ok": True})
+        elif method == "approval.respond":
+            self.settle(str(params.get("request_id") or ""), params)
+            self.result(request_id, {"resolved": 1})
+        elif method == "clarify.respond":
+            self.settle(str(params.get("prompt_id") or ""), params)
+            self.result(request_id, {"status": "resolved", "prompt_id": params.get("prompt_id")})
+        elif method == "clarify.lock":
+            # One answer at a time; the last lock resolves the whole request,
+            # so a client that never sends the JSON-RPC response still unblocks.
+            key = str(params.get("request_id") or "")
+            locked = self.locked.setdefault(key, {})
+            locked[str(params.get("question_id") or "")] = params.get("answer", "")
+            remaining = [qid for qid in self.clarify_qids.get(key, []) if qid not in locked]
+            if not remaining:
+                self.settle(key, {"answers": dict(locked)})
+            self.result(request_id, {"status": "ok", "remaining": remaining})
         elif method == "connectors.list":
             self.result(request_id, {"available": True, "connectors": CONNECTOR_LIST})
         elif method == "connectors.catalog":

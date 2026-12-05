@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="No dependencies">
-<img src="https://img.shields.io/badge/UI%20tests-12%20passing-00C853?style=for-the-badge" alt="12 UI tests passing">
+<img src="https://img.shields.io/badge/UI%20tests-19%20passing-00C853?style=for-the-badge" alt="19 UI tests passing">
 
 </div>
 
@@ -99,17 +99,20 @@ Enter the address and the token. The token is sent as `Authorization: Bearer` an
 
 `scripts/mock-gateway.py` is a stand-in gateway whose payloads mirror `hermes_cli/web_routers/*` and `apps/shared/src/gateway-contract.generated.ts`. Its state is real: toggles, renames and deletes survive a refresh. Unknown paths answer 404 and are logged, which is how missing fixtures surface.
 
+It also keeps the real gateway's rules: a session has two ids (the stored key REST and `session.resume` address, and the runtime id `session.create` / `session.resume` hand back for session-scoped RPCs), and the wrong one is refused with 4001; a param the contract does not have is refused with 4000. The mock used to echo whatever id the app sent, which is why the app's wrong id never showed up in a test.
+
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
 MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py       # the sign-in variant
 MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
   python3 scripts/mock-gateway.py                              # refuses one call, then renews
+MOCK_WHOLE_REPLY=1 MOCK_PORT=8796 python3 scripts/mock-gateway.py  # no streaming: the reply arrives whole
 
 scripts/verify-ui.sh                                             # UI tests + screenshots
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 ```
 
-`HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, the approval sheet answering, the clarify sheet, session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
+`HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, a tool row that shows what the tool produced, an approval and a clarify whose answer really lets the turn continue, an old conversation that takes a new turn, the way back to a new conversation, agent sections (create, assign, collapse), session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
 
 ### Against a real backend
 
@@ -137,20 +140,35 @@ sh scripts/probe-live.sh
 #     field like `scope` shows up)
 python3 scripts/audit-writes.py
 
+# 4c. one real turn: the two session ids, what prompt.submit accepts and
+#     refuses, and the order of the events
+python3 scripts/probe-turn.py
+
 # 5. the app itself, on 22 screens, against that backend
 xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
   -destination "platform=iOS Simulator,name=iPhone 17" \
   -derivedDataPath /tmp/hermes-ui-dd \
   -resultBundlePath /tmp/hermes-live.xcresult \
   -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerCapabilities
+
+# 6. the app itself, one turn against that backend
+xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
+  -destination "platform=iOS Simulator,name=iPhone 17" \
+  -derivedDataPath /tmp/hermes-ui-dd \
+  -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerTurn
 ```
 
 `scripts/probe-proxy.py` records the headers the app actually sends and
 forwards them to the real backend unchanged — it is how "the app sent a
-credential and the server ignored it" became visible.
+credential and the server ignored it" became visible. `scripts/probe-turn.py`
+sends one turn to the real gateway and prints the two ids `session.create` /
+`session.resume` answer with, the params `prompt.submit` accepts and refuses,
+and the events that follow — it is how the app's every turn being refused on a
+device was confirmed.
 
-Current status: the app builds clean, all 12 UI tests pass on iPhone 17 against
-the mock, and the real-backend test passes across 22 screens. The iPad layout
+Current status: the app builds clean, all 19 UI tests pass on iPhone 17 against
+the mock, and the real-backend tests pass across 22 screens and one real turn.
+The iPad layout
 was checked the same way. The browser sign-in is verified against the mock with
 a scripted flow (authorize → login → code → token → bearer call → socket
 ticket, including a rejected replay); the last leg — typing into the system
@@ -184,7 +202,7 @@ HermesIOS/
 HermesIOSUITests/ end-to-end tests
 scripts/          build.sh, build-ipa.sh, mock-gateway.py, verify-ui.sh,
                  audit-models.py, audit-writes.py, probe-live.sh,
-                 probe-proxy.py, seed-sandbox.py
+                 probe-proxy.py, probe-turn.py, seed-sandbox.py
 docs/             desktop inventories, the port contract, screenshots
 ```
 

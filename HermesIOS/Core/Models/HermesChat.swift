@@ -146,9 +146,12 @@ struct HermesToolResult: Codable, Hashable, Sendable {
     var preview: String?
     /// How long the tool ran, when the gateway reported it.
     var duration: TimeInterval?
+    /// The one line worth showing while the row is collapsed — a title, a
+    /// summary, the path. The whole document can be a page of JSON.
+    var headline: String?
 
     enum CodingKeys: String, CodingKey {
-        case toolCallID, output, isError, preview, duration
+        case toolCallID, output, isError, preview, duration, headline
     }
 
     init(
@@ -156,13 +159,15 @@ struct HermesToolResult: Codable, Hashable, Sendable {
         output: String,
         isError: Bool,
         preview: String? = nil,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        headline: String? = nil
     ) {
         self.toolCallID = toolCallID
         self.output = output
         self.isError = isError
         self.preview = preview
         self.duration = duration
+        self.headline = headline
     }
 
     init(from decoder: Decoder) throws {
@@ -171,6 +176,7 @@ struct HermesToolResult: Codable, Hashable, Sendable {
         output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
         isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
         preview = try c.decodeIfPresent(String.self, forKey: .preview)
+        headline = try c.decodeIfPresent(String.self, forKey: .headline)
     }
 }
 
@@ -260,11 +266,15 @@ enum HermesStreamEvent: Sendable {
         state: HermesToolCall.State,
         output: String?,
         durationSeconds: Double?,
-        isError: Bool
+        isError: Bool,
+        headline: String? = nil
     )
     case usage(inputTokens: Int, outputTokens: Int, costUSD: Double?)
     case todosUpdated
     case sessionInfo(generation: Int?)
     case error(String)
-    case completed(sessionID: String)
+    /// The turn ended. `finalText` is what the gateway delivered in the
+    /// completion itself — a gateway that does not stream puts the reply
+    /// there, and dropping it left an empty bubble.
+    case completed(sessionID: String, finalText: String?)
 }

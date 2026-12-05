@@ -12,8 +12,21 @@ struct ChatHomeView: View {
     @State private var showClarify = false
     @State private var approvals = ApprovalQueue()
     @State private var clarify = ClarifyModel()
+    /// The "/" palette's entries, fetched from the gateway when the prompt
+    /// starts with a slash.
+    @State private var slashEntries: [SlashCommandEntry]?
+    @State private var isSlashLoading = false
+    @State private var slashQuery = ""
 
     private var accent: Color { settings.accent.fill }
+
+    /// The palette opens when the prompt starts with a slash, the way the
+    /// desktop opens it. Reading the draft here is what makes this view
+    /// observe it — the composer only holds a binding.
+    private var showsSlashPalette: Bool {
+        let trimmed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("/") && !trimmed.contains(" ")
+    }
 
     var body: some View {
         NavigationStack {
@@ -33,11 +46,17 @@ struct ChatHomeView: View {
                     isDictating: false,
                     accent: accent,
                     onSend: { text in
+                        slashEntries = nil
                         Task { await store.send(text) }
                     },
                     onStop: { store.cancelStreaming() },
-                    onDictate: {}
+                    onDictate: {},
+                    slashEntries: slashEntries,
+                    isSlashLoading: isSlashLoading
                 )
+            }
+            .onChange(of: store.draft) { _, value in
+                loadSlashEntries(for: value)
             }
             .navigationTitle(currentTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -137,6 +156,32 @@ struct ChatHomeView: View {
         }
     }
 
+    // MARK: - Slash palette
+
+    /// Ask the gateway for the commands this deployment offers.
+    ///
+    /// The list is fetched, not hardcoded: the gateway knows the goal
+    /// commands, the profile's skills and the options, and they change with
+    /// the deployment.
+    private func loadSlashEntries(for text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(" ") else {
+            slashEntries = nil
+            isSlashLoading = false
+            return
+        }
+        guard trimmed != slashQuery else { return }
+        slashQuery = trimmed
+        isSlashLoading = true
+        Task {
+            let entries = await store.slashCompletions(for: trimmed)
+            // A newer keystroke already asked again.
+            guard slashQuery == trimmed else { return }
+            slashEntries = entries.isEmpty ? nil : entries
+            isSlashLoading = false
+        }
+    }
+
     // MARK: - Chrome
 
     private var currentTitle: String {
@@ -150,6 +195,11 @@ struct ChatHomeView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
+                Button {
+                    store.startNewSession()
+                } label: {
+                    Label("新對話", systemImage: "square.and.pencil")
+                }
                 if store.sessions.isEmpty {
                     Text("尚無對話")
                 } else {

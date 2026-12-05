@@ -12,7 +12,27 @@
 - **設定**：連線、供應商、外觀、模型、語音、記憶、委派、外掛、用量、進階、診斷、關於
 - **連線**：公開閘道器的 native PKCE 登入（系統瀏覽器登入、loopback 回呼、權杖存 Keychain）、部署權杖、同機免憑證
 
-## 這次重新上傳修掉
+## 這次重新上傳修掉：實機回報的五個問題
+
+實機回報的五個問題裡，四個是同一個根因：**App 送出的每一輪對話都被真實閘道器拒絕**，而 App 把錯誤吞掉，於是訊息送出後永遠停在「回應中」。假閘道器不會拒絕，因為它向來原樣回傳 App 送來的 id。
+
+1. **回應沒有辦法串流顯示** — `prompt.submit` 帶了合約裡沒有的 `submission_id`（閘道器回 4000），而且用的是儲存的 session key；閘道器的 session-scoped RPC 只認 `session.resume`／`session.create` 回傳的執行期 `session_id`，帶 key 回 4001。新對話更完全沒呼叫 `session.create`，客戶端自己產生的 UUID 被回 4007。現在新對話先 `session.create`、舊對話 `session.resume` 之後改用回傳的執行期 id 送出；`session.interrupt` 與 `approval.respond` 也改用同一個 id 與合約允許的欄位（`request_id`）。被拒時直接顯示原因，不再空轉。
+   - `error` 事件不再被當成回合結束：真實閘道器先發 `error`、再由 `message.complete` 說明原因，App 以前聽到 `error` 就停止，於是失敗原因永遠看不到。
+2. **某些工具回應沒有正常顯示** — 閘道器的 `tool.complete` 帶的是 `result`（工具回應解析成 JSON 後可能是物件或陣列）與 `summary`，`result_text` 只在 verbose 模式出現。App 只讀字串，物件型結果整列空白。現在物件會序列化、剝除給模型看的 `<untrusted_tool_result>` 封裝、抽出可讀文字，折疊時顯示標題；工具列也帶上 `tool.start` 的參數。
+3. **沒辦法新增新的對話** — 除了新對話被閘道器拒絕之外，開啟舊對話後 App 沒有任何「開始新對話」的入口。現在對話選單與記錄分頁都有。
+4. **查看以前的對話顯示有問題** — 開啟舊對話時讀的是最舊的 200 則，長對話看起來像另一場對話；現在讀最新一頁。回合結束後的補抓同樣改成讀最新一頁。
+5. **指令沒有辦法跳出來選擇** — 指令面板從來沒接上輸入框。現在輸入 `/` 會向閘道器的 `complete.slash` 要清單（不再用寫死的表），並多了一顆「/」按鈕——中文注音鍵盤沒有斜線鍵。
+
+另外修掉：
+
+- **代理 Section**：可以新增、重新命名、刪除 Section，把代理指派進去，收合時內容真的會隱藏（以前只有箭頭轉向）。Section 存在裝置上。
+- **核准與澄清**：核准回覆改用閘道器合約的 `request_id`；澄清的每個答案會鎖定，最後一鎖才放行回合。假閘道器現在照真實閘道器的規矩處理，測試也確認回答後回合真的繼續。
+- **回應解析**：`[String: Any]` 也會被當成 `[Any]`，導致每個 RPC 回應都被讀成陣列、所有讀 `.object` 的地方都拿不到資料；已修正。
+- **RPC 競態**：socket 的呼叫是「先送出、再註冊等待者」，快回應會被丟棄、等待者永遠不完成；已改成先註冊再送出。
+
+新增 `scripts/probe-turn.py`：對真實閘道器送一輪對話，印出兩個 session id、`prompt.submit` 接受與拒絕的參數、以及事件順序。假閘道器也改成同一套規矩（帶錯 id 回 4001、多餘參數回 4000）。
+
+## 上一次重新上傳修掉
 
 - **技能 / MCP / 工具集讀不到**：這是登入後最嚴重的一個問題。三個原因同時存在：
   1. 能力、設定、檔案等分頁各自建立自己的 API client，只帶 `settings.apiKey`；用瀏覽器登入的人 `apiKey` 是空的，那些請求等於沒帶憑證。
@@ -84,8 +104,9 @@
 ## 驗證
 
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
-- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 12 項 UI 測試，涵蓋每個分頁、串流回覆、核准與澄清、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
-- **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.6）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）
+- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 19 項 UI 測試，涵蓋每個分頁、串流回覆、工具輸出、核准與澄清（回答後回合真的繼續）、舊對話續聊、回到新對話、失敗回合顯示原因、代理 Section、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
+- **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.6）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）。`testLiveServerTurn` 在同一個後端跑一輪真實對話：沙盒沒有模型憑證，所以閘道器回的是它自己的失敗說明——這仍然證明這一輪被接受並執行完畢
+- **真實閘道器的回合契約**：`scripts/probe-turn.py` 對同一個後端印出 `session.create`／`session.resume` 的兩個 id、`prompt.submit` 接受與拒絕的參數、事件順序
 - 缺欄位回歸：`MOCK_SPARSE_FLAGS=1` 的假閘道器會移除 `scheduler_owned` / `is_active` / `pinned`，用來證明缺少旗標鍵不會再讓列表解析失敗
 - 宣告盤點：`scripts/audit-models.py` 對本機官方伺服器（`hermes dashboard`，v0.23.6）實測 31 個端點，0 個型別不符；需要工作階段或路徑參數的端點會列為「未比對」，不會默默略過
 - 401 封包：假閘道器現在回傳與官方 middleware 相同的 `{"error", "detail", "reason", "login_url"}` 封包

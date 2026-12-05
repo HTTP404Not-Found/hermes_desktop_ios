@@ -8,25 +8,90 @@ struct AgentsListView: View {
     @Environment(AppSettings.self) private var settings
 
     @State private var store = CapabilitiesStore()
+    @State private var sections = AgentSectionStore()
     @State private var query = ""
     @State private var isCreating = false
     @State private var isRenaming = false
     @State private var renameTarget: ProfileInfo?
     @State private var deleteTarget: ProfileInfo?
+    @State private var isAddingSection = false
+    @State private var newSectionName = ""
+    @State private var movingTarget: ProfileInfo?
+    @State private var renamingSection: AgentSection?
 
     var body: some View {
         content
             .navigationTitle("代理")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "搜尋代理")
-            .refreshable { await store.load(settings: settings) }
-            .task { await store.load(settings: settings) }
+            .refreshable {
+                await store.load(settings: settings)
+                sections.prune(against: store.profiles)
+            }
+            .task {
+                await store.load(settings: settings)
+                sections.prune(against: store.profiles)
+            }
             .toolbar { toolbarContent }
             .sheet(isPresented: $isCreating) {
                 NavigationStack { createSheet }
             }
             .sheet(isPresented: $isRenaming) {
                 NavigationStack { renameSheet }
+            }
+            .alert("新增 Section", isPresented: $isAddingSection) {
+                TextField("名稱", text: $newSectionName)
+                Button("建立") {
+                    sections.addSection(named: newSectionName)
+                    newSectionName = ""
+                }
+                Button("取消", role: .cancel) { newSectionName = "" }
+            }
+            .alert(
+                "重新命名 Section",
+                isPresented: Binding(
+                    get: { renamingSection != nil },
+                    set: { if !$0 { renamingSection = nil } }
+                )
+            ) {
+                TextField("名稱", text: $newSectionName)
+                Button("儲存") {
+                    if let section = renamingSection {
+                        sections.renameSection(id: section.id, to: newSectionName)
+                    }
+                    renamingSection = nil
+                    newSectionName = ""
+                }
+                Button("取消", role: .cancel) {
+                    renamingSection = nil
+                    newSectionName = ""
+                }
+            }
+            .confirmationDialog(
+                "移到哪個 Section？",
+                isPresented: Binding(
+                    get: { movingTarget != nil },
+                    set: { if !$0 { movingTarget = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                ForEach(sections.sections) { section in
+                    Button(section.name) {
+                        if let target = movingTarget {
+                            sections.move(agent: target.name, to: section.id)
+                        }
+                        movingTarget = nil
+                    }
+                }
+                Button("不分類") {
+                    if let target = movingTarget {
+                        sections.move(agent: target.name, to: nil)
+                    }
+                    movingTarget = nil
+                }
+                Button("取消", role: .cancel) { movingTarget = nil }
+            } message: {
+                Text(movingTarget?.title ?? "")
             }
             .confirmationDialog(
                 "刪除這個代理？",
@@ -88,64 +153,169 @@ struct AgentsListView: View {
                 }
             }
 
+            ForEach(sections.sections) { section in
+                Section {
+                    // A collapsed section shows its header and nothing else —
+                    // the chevron used to turn without the rows following.
+                    if section.collapsed {
+                        Text("已收合（\(section.agents.count) 個代理）")
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    } else if sections.agents(in: section, from: filteredProfiles).isEmpty {
+                        Text("這個 Section 還沒有代理")
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                    ForEach(section.collapsed ? [] : sections.agents(in: section, from: filteredProfiles)) { profile in
+                        NavigationLink {
+                            AgentDetailView(profile: profile, store: store)
+                        } label: {
+                            AgentRow(profile: profile)
+                        }
+                        .swipeActions(edge: .trailing) { profileActions(profile) }
+                        .contextMenu { profileMenu(profile) }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                sections.toggleCollapsed(id: section.id)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(section.name)
+                                Text("\(section.agents.count)")
+                                    .font(Typo.meta)
+                                Spacer(minLength: 0)
+                            }
+                            // The whole header row is the target: a label-sized
+                            // button is missed by a tap anywhere else on the row.
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        // A long press on a header button only fires the button,
+                        // so the section's own actions get a control of their own.
+                        Menu {
+                            Button {
+                                newSectionName = section.name
+                                renamingSection = section
+                            } label: {
+                                Label("重新命名 Section", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                sections.removeSection(id: section.id)
+                            } label: {
+                                Label("刪除 Section", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(Palette.textTertiary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Section 動作")
+                    }
+                }
+            }
+
+            if !unfiledProfiles.isEmpty {
             Section {
-                ForEach(filteredProfiles) { profile in
+                ForEach(unfiledProfiles) { profile in
                     NavigationLink {
                         AgentDetailView(profile: profile, store: store)
                     } label: {
                         AgentRow(profile: profile)
                     }
-                    .swipeActions(edge: .trailing) {
-                        Button {
-                            renameTarget = profile
-                            isRenaming = true
-                        } label: {
-                            Label("重新命名", systemImage: "pencil")
-                        }
-                        .tint(Primitive.blue)
-
-                        if profile.isDefault != true {
-                            Button(role: .destructive) {
-                                deleteTarget = profile
-                            } label: {
-                                Label("刪除", systemImage: "trash")
-                            }
-                        }
-                    }
-                    .contextMenu {
-                        Button {
-                            renameTarget = profile
-                            isRenaming = true
-                        } label: {
-                            Label("重新命名", systemImage: "pencil")
-                        }
-                        if profile.isDefault != true {
-                            Button(role: .destructive) {
-                                deleteTarget = profile
-                            } label: {
-                                Label("刪除代理", systemImage: "trash")
-                            }
-                        }
-                    }
+                    .swipeActions(edge: .trailing) { profileActions(profile) }
+                    .contextMenu { profileMenu(profile) }
                 }
             } header: {
-                Text("代理")
+                Text(sections.sections.isEmpty ? "代理" : "未分類")
             } footer: {
                 Text("預設代理不能刪除；重新命名它只會改掉顯示名稱。")
+            }
             }
         }
         .listStyle(.insetGrouped)
     }
 
+    /// The agents that are in no section.
+    private var unfiledProfiles: [ProfileInfo] {
+        sections.unfiled(from: filteredProfiles)
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                isCreating = true
+            Menu {
+                Button {
+                    isCreating = true
+                } label: {
+                    Label("新增代理", systemImage: "person.badge.plus")
+                }
+                Button {
+                    newSectionName = ""
+                    isAddingSection = true
+                } label: {
+                    Label("新增 Section", systemImage: "folder.badge.plus")
+                }
             } label: {
                 Image(systemName: "plus")
             }
-            .accessibilityLabel("新增代理")
+            .accessibilityLabel("新增")
+        }
+    }
+
+    @ViewBuilder
+    private func profileActions(_ profile: ProfileInfo) -> some View {
+        Button {
+            renameTarget = profile
+            isRenaming = true
+        } label: {
+            Label("重新命名", systemImage: "pencil")
+        }
+        .tint(Primitive.blue)
+
+        Button {
+            movingTarget = profile
+        } label: {
+            Label("移到 Section", systemImage: "folder")
+        }
+        .tint(Primitive.blue)
+
+        if profile.isDefault != true {
+            Button(role: .destructive) {
+                deleteTarget = profile
+            } label: {
+                Label("刪除", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func profileMenu(_ profile: ProfileInfo) -> some View {
+        Button {
+            renameTarget = profile
+            isRenaming = true
+        } label: {
+            Label("重新命名", systemImage: "pencil")
+        }
+        Button {
+            movingTarget = profile
+        } label: {
+            Label("移到 Section", systemImage: "folder")
+        }
+        if profile.isDefault != true {
+            Button(role: .destructive) {
+                deleteTarget = profile
+            } label: {
+                Label("刪除代理", systemImage: "trash")
+            }
         }
     }
 

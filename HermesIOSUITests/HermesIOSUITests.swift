@@ -234,6 +234,41 @@ final class HermesIOSUITests: XCTestCase {
         shot("live-files")
     }
 
+    /// One real turn on the official backend.
+    ///
+    /// The sandbox has no model credential, so the gateway answers with its own
+    /// failure text — which is still proof the turn was admitted and ran. The
+    /// app used to be refused before the turn started and showed nothing at
+    /// all; the mock could not tell, because it accepted whatever the app sent.
+    func testLiveServerTurn() throws {
+        XCTAssertTrue(
+            liveServerReachable(),
+            "真實後端測試需要沙盒閘道器：HERMES_HOME=/tmp/hermes-shape-home HERMES_DASHBOARD_SESSION_TOKEN=audit-token-123 hermes dashboard --port 8899 --host 127.0.0.1 --skip-build --no-open"
+        )
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8899"]
+        app.launchEnvironment = [
+            "HERMES_API_KEY": ProcessInfo.processInfo.environment["HERMES_LIVE_TOKEN"] ?? "audit-token-123",
+        ]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "never reached the tab shell")
+
+        openTab("對話")
+        send("回報 OK")
+        XCTAssertTrue(
+            app.staticTexts["回報 OK"].waitForExistence(timeout: 10),
+            "訊息沒有送出，後面的斷言會是空的"
+        )
+        let answer = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "The request failed")
+        ).firstMatch
+        XCTAssertTrue(
+            answer.waitForExistence(timeout: 60),
+            "真實閘道器沒有執行這一輪：送出被拒，或回合沒有結束"
+        )
+        shot("live-turn")
+    }
+
     /// The load-error state must be detectable.
     ///
     /// `assertNoLoadError` guards every capability screen against a gateway
@@ -278,6 +313,93 @@ final class HermesIOSUITests: XCTestCase {
             app.buttons["登入 Hermes"].exists,
             "一個端點被拒就把整個 App 丟回登入畫面"
         )
+    }
+
+    /// The "/" palette opens and lists what the gateway offers.
+    ///
+    /// The desktop asks `complete.slash` for the list; the phone does the
+    /// same, so the commands shown are the deployment's own.
+    func testSlashPaletteListsGatewayCommands() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8787"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40))
+
+        // The composer is the field with this placeholder; the screen has
+        // other text fields (the search bar) that would swallow the typing.
+        // A Chinese keyboard has no "/" key, so the app offers a button for
+        // it; that is the path a reader on this keyboard actually takes.
+        let slashButton = app.buttons["指令"]
+        XCTAssertTrue(slashButton.waitForExistence(timeout: 10), "composer 沒有指令按鈕")
+        slashButton.tap()
+
+        shot("slash-palette")
+        let goal = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "/goal")
+        ).firstMatch
+        XCTAssertTrue(
+            goal.waitForExistence(timeout: 20),
+            "輸入 / 沒有跳出指令面板"
+        )
+    }
+
+    /// A reply that arrives whole, without deltas, still shows up.
+    ///
+    /// A gateway can drop the streamed events and deliver the answer in the
+    /// completion instead; the bubble must not stay empty.
+    func testWholeReplyStillShows() throws {
+        guard mockGatewayReachable(port: 8796) else {
+            throw XCTSkip("start the whole-reply mock (MOCK_WHOLE_REPLY=1 MOCK_PORT=8796)")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8796"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40))
+
+        // The prompt field is the screen's only text field; the composer is
+        // it. (Looking it up by placeholder does not match: the placeholder
+        // is exposed as the field's value.)
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "the composer has no field")
+        field.tap()
+        field.typeText("整理一下進度")
+        let send = app.buttons["送出"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+
+        // The prompt has to have been sent before the reply can arrive.
+        XCTAssertTrue(
+            app.staticTexts["整理一下進度"].waitForExistence(timeout: 10),
+            "訊息沒有送出，後面的斷言會是空的"
+        )
+
+        // The reply text has to appear even though nothing streamed. The
+        // assertion looks for the mock's own words: "Hermes" would match the
+        // composer's standing label and prove nothing.
+        let reply = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "整段回覆")
+        ).firstMatch
+        XCTAssertTrue(
+            reply.waitForExistence(timeout: 30),
+            "沒有串流的回覆沒有顯示出來"
+        )
+        shot("whole-reply")
+    }
+
+    /// Is a mock listening on this port?
+    private func mockGatewayReachable(port: Int) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
     }
 
     /// A refused call must not sign the user out.
@@ -488,7 +610,88 @@ final class HermesIOSUITests: XCTestCase {
                 .waitForExistence(timeout: 20),
             "the streamed reply never arrived"
         )
+        // The tool answered with a document. Its row says what the tool
+        // produced, and opening it shows the text inside, not the JSON.
+        app.swipeUp()
+        let output = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "工具輸出")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 10), "the tool row has no output")
+        XCTAssertTrue(
+            output.label.contains("HermesModels.swift"),
+            "the tool row does not say what the tool produced"
+        )
+        output.tap()
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "struct CronJob")).firstMatch
+                .waitForExistence(timeout: 5),
+            "opening the tool output shows no readable text"
+        )
         shot("chat-streamed")
+    }
+
+    /// An existing conversation takes a new turn: the gateway resumes it under
+    /// its stored key and the turn runs under the id it hands back.
+    func testResumedSessionStreamsAReply() {
+        openTab("記錄")
+        let session = app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10), "the mock's first session is not in the list")
+        session.tap()
+        sleep(2)
+        XCTAssertTrue(
+            app.staticTexts["把 Hermes desktop 移植到 iOS"].waitForExistence(timeout: 10),
+            "the conversation did not open"
+        )
+
+        send("整理一下進度")
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 20),
+            "the reply never arrived in a resumed conversation"
+        )
+        shot("chat-resumed")
+    }
+
+    /// Once a conversation is open there has to be a way back to a new one.
+    func testNewChatFromAnOpenConversation() {
+        openTab("記錄")
+        let session = app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10), "the mock's first session is not in the list")
+        session.tap()
+        sleep(2)
+        XCTAssertTrue(
+            app.staticTexts["把 Hermes desktop 移植到 iOS"].waitForExistence(timeout: 10),
+            "the conversation did not open"
+        )
+
+        let list = app.buttons["對話清單"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5), "the chat has no conversation menu")
+        list.tap()
+        let newChat = app.buttons["新對話"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 5), "the conversation menu has no 新對話")
+        newChat.tap()
+
+        XCTAssertTrue(
+            app.staticTexts["新對話"].waitForExistence(timeout: 5),
+            "the chat did not return to a new conversation"
+        )
+        XCTAssertFalse(
+            app.staticTexts["把 Hermes desktop 移植到 iOS"].exists,
+            "the old transcript is still on screen"
+        )
+        shot("chat-new")
+    }
+
+    /// A failed turn explains itself. The gateway reports a session-level
+    /// `error` first and the reason in the completion; a client that stops
+    /// listening at the error shows neither.
+    func testFailedTurnShowsTheReason() {
+        openTab("對話")
+        send("失敗")
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "上游逾時")).firstMatch
+                .waitForExistence(timeout: 20),
+            "a failed turn did not show why it failed"
+        )
+        shot("chat-failed-turn")
     }
 
     func testApprovalSheetAnswers() {
@@ -498,7 +701,12 @@ final class HermesIOSUITests: XCTestCase {
         XCTAssertTrue(approve.waitForExistence(timeout: 20), "the approval sheet never appeared")
         shot("approval-sheet")
         approve.tap()
-        sleep(2)
+        // The turn only carries on if the decision reached the gateway.
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 20),
+            "the turn did not continue after the approval"
+        )
         shot("approval-answered")
     }
 
@@ -511,7 +719,108 @@ final class HermesIOSUITests: XCTestCase {
         // A choice carries "選項 A：staging", so match on the choice text.
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "staging")).firstMatch.tap()
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "是")).firstMatch.tap()
+        // The answers only leave the sheet on confirm.
+        let confirm = app.buttons["送出答案"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "the clarify sheet has no confirm button")
+        XCTAssertTrue(confirm.isEnabled, "the confirm button is disabled with answers given")
+        confirm.tap()
+        // The answers unblock the turn only if every question was locked.
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 20),
+            "the turn did not continue after the clarify"
+        )
         shot("clarify-answered")
+    }
+
+    /// An agent can be filed under a section the user makes, and a collapsed
+    /// section really hides its agents.
+    func testAgentSections() {
+        // Sections are kept on the device, so this run starts from an empty
+        // store and leaves it empty.
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8787", "-hermes.resetAgentSections", "1"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40))
+
+        openTab("能力")
+        let agents = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "代理")).firstMatch
+        XCTAssertTrue(agents.waitForExistence(timeout: 8), "no 代理 row in the capability hub")
+        agents.tap()
+        sleep(2)
+
+        let add = app.buttons["新增"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8), "the agents screen has no add menu")
+        add.tap()
+        let newSection = app.buttons["新增 Section"]
+        XCTAssertTrue(newSection.waitForExistence(timeout: 5), "the add menu has no 新增 Section")
+        newSection.tap()
+
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the new-section alert did not open")
+        field.typeText("待辦")
+        app.alerts.buttons["建立"].tap()
+
+        let header = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "待辦")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "the new section did not appear")
+        shot("agent-section-created")
+
+        // File an agent under it: long-press the row, pick the section. The row's
+        // label opens with the avatar's initial, so the title is matched inside.
+        let agent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "研究代理")).firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 5), "the mock's research agent is not listed")
+        agent.press(forDuration: 1.2)
+        let move = app.buttons["移到 Section"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5), "an agent cannot be moved to a section")
+        move.tap()
+        let target = app.buttons["待辦"]
+        XCTAssertTrue(target.waitForExistence(timeout: 5), "the section picker did not list the new section")
+        target.tap()
+        sleep(1)
+        shot("agent-section-assigned")
+
+        // Collapsing has to hide the rows, not only turn the chevron.
+        let collapsedHeader = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "待辦")).firstMatch
+        XCTAssertTrue(collapsedHeader.waitForExistence(timeout: 5))
+        collapsedHeader.tap()
+        XCTAssertTrue(
+            app.staticTexts["已收合（1 個代理）"].waitForExistence(timeout: 5),
+            "the collapsed section does not report the agent it holds"
+        )
+        XCTAssertFalse(
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "研究代理")).firstMatch.exists,
+            "the agent is still listed under a collapsed section"
+        )
+        shot("agent-section-collapsed")
+
+        // The section's own actions: rename, then delete so the run leaves none
+        // behind (sections live on the device).
+        let actions = app.buttons["Section 動作"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 5), "a section has no menu of its own")
+        actions.tap()
+        app.buttons["重新命名 Section"].tap()
+        let name = app.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "the rename alert did not open")
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2))
+        name.typeText("本週")
+        app.alerts.buttons["儲存"].tap()
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "本週")).firstMatch
+                .waitForExistence(timeout: 5),
+            "the section was not renamed"
+        )
+        shot("agent-section-renamed")
+
+        actions.tap()
+        let remove = app.buttons["刪除 Section"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), "a section cannot be deleted")
+        remove.tap()
+        XCTAssertFalse(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "本週")).firstMatch
+                .waitForExistence(timeout: 3),
+            "the section was not deleted"
+        )
     }
 
     func testSessionsListAndDetail() {

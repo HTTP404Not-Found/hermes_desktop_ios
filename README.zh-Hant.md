@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="無第三方相依">
-<img src="https://img.shields.io/badge/UI%20tests-12%20passing-00C853?style=for-the-badge" alt="12 項 UI 測試通過">
+<img src="https://img.shields.io/badge/UI%20tests-19%20passing-00C853?style=for-the-badge" alt="19 項 UI 測試通過">
 
 </div>
 
@@ -99,17 +99,20 @@ iOS 會在把主機交給瀏覽器前問一次（「…想使用 127.0.0.1 登�
 
 `scripts/mock-gateway.py` 是一台替身閘道器：酬載形狀對照 `hermes_cli/web_routers/*` 與 `apps/shared/src/gateway-contract.generated.ts`，而且狀態是真的——切換、改名、刪除都活得過一次刷新。未知路徑會回 404 並記在 log，漏掉的 fixture 就是這樣被抓出來的。
 
+它也照真實閘道器的規矩辦事：工作階段有兩個 id（REST 與 `session.resume` 用的儲存 key，以及 `session.create`／`session.resume` 回傳、session-scoped RPC 用的執行期 id），帶錯 id 回 4001；合約裡沒有的參數回 4000。替身以前原樣回傳 App 送來的 id，所以 App 的 id 錯誤在測試裡從來不會出現。
+
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
 MOCK_AUTH=1 MOCK_PORT=8799 python3 scripts/mock-gateway.py       # 需要登入的版本
 MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
   python3 scripts/mock-gateway.py                              # 拒絕一次呼叫，之後續期
+MOCK_WHOLE_REPLY=1 MOCK_PORT=8796 python3 scripts/mock-gateway.py  # 不串流，回覆整段送達
 
 scripts/verify-ui.sh                                             # 跑 UI 測試並匯出截圖
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 ```
 
-`HermesIOSUITests` 會啟動 App、對假閘道器操作，檢查那些壞掉時不會出聲的地方：串流回覆真的畫出來、核准卡真的送得出去、澄清卡、對話詳情、每個分頁，以及工作區的四個段落。假閘道器也認得提示詞——送「核准」會發核准請求，送「澄清」會問問題，送「失敗」會讓該輪以錯誤結束。
+`HermesIOSUITests` 會啟動 App、對假閘道器操作，檢查那些壞掉時不會出聲的地方：串流回覆真的畫出來、工具列看得到工具產出的內容、核准卡與澄清卡送出後回合真的繼續、舊對話能續聊、可以回到新對話、代理 Section 的新增／指派／收合、對話詳情、每個分頁，以及工作區的四個段落。假閘道器也認得提示詞——送「核准」會發核准請求，送「澄清」會問問題，送「失敗」會讓該輪以錯誤結束。
 
 ### 對真實後端測試
 
@@ -133,17 +136,26 @@ sh scripts/probe-live.sh
 # 4b. 每個寫入端點的請求主體（像 `scope` 這種必填欄位就是這樣抓出來的）
 python3 scripts/audit-writes.py
 
+# 4c. 一輪真實的對話：工作階段的兩個 id、prompt.submit 的參數、事件順序
+python3 scripts/probe-turn.py
+
 # 5. App 本身，對 22 個畫面
 xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
   -destination "platform=iOS Simulator,name=iPhone 17" \
   -derivedDataPath /tmp/hermes-ui-dd \
   -resultBundlePath /tmp/hermes-live.xcresult \
   -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerCapabilities
+
+# 6. App 本身，在真實閘道器上跑一輪對話
+xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
+  -destination "platform=iOS Simulator,name=iPhone 17" \
+  -derivedDataPath /tmp/hermes-ui-dd \
+  -only-testing:HermesIOSUITests/HermesIOSUITests/testLiveServerTurn
 ```
 
-`scripts/probe-proxy.py` 會記下 App 實際送出的標頭並原樣轉發給真實後端——「App 有送憑證、但伺服器不看它」就是這樣才看出來的。
+`scripts/probe-proxy.py` 會記下 App 實際送出的標頭並原樣轉發給真實後端——「App 有送憑證、但伺服器不看它」就是這樣才看出來的。`scripts/probe-turn.py` 則是對真實閘道器送一輪對話，把 `session.create`／`session.resume` 回傳的兩個 id、`prompt.submit` 接受與拒絕的參數、以及事件順序印出來——App 的每一輪在實機上被拒，就是這樣確認的。
 
-目前狀態：建置乾淨，12 項 UI 測試在 iPhone 17 上對假閘道器全數通過，對真實後端的 22 個畫面測試也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
+目前狀態：建置乾淨，19 項 UI 測試在 iPhone 17 上對假閘道器全數通過；對真實後端的 22 個畫面測試與一輪真實對話也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
 
 ## 打包 IPA
 
@@ -171,7 +183,7 @@ HermesIOS/
 HermesIOSUITests/ 端對端測試
 scripts/          build.sh、build-ipa.sh、mock-gateway.py、verify-ui.sh、
                  audit-models.py、audit-writes.py、probe-live.sh、
-                 probe-proxy.py、seed-sandbox.py
+                 probe-proxy.py、probe-turn.py、seed-sandbox.py
 docs/             桌面版畫面盤點、移植契約、截圖
 ```
 

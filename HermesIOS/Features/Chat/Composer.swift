@@ -10,7 +10,11 @@ struct Composer: View {
     var onSend: (String) -> Void
     var onStop: () -> Void
     var onDictate: () -> Void
+    /// The "/" palette's entries, fetched from the gateway.
+    var slashEntries: [SlashCommandEntry]?
+    var isSlashLoading: Bool = false
 
+    @Environment(HermesStore.self) private var store
     @FocusState private var isFocused: Bool
     @State private var showAttachments = false
 
@@ -19,9 +23,14 @@ struct Composer: View {
             if isDictating {
                 listeningBanner
             }
+            if showsSlashPalette {
+                slashPalette
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             card
             modelRow
         }
+        .animation(.easeInOut(duration: 0.18), value: showsSlashPalette)
         .padding(.horizontal, Metrics.gutter)
         .padding(.bottom, 6)
         .background {
@@ -32,6 +41,41 @@ struct Composer: View {
     }
 
     // MARK: - Pieces
+
+    /// The palette opens when the prompt starts with a slash, the way the
+    /// desktop opens it. The draft is read from the store rather than from the
+    /// binding: a binding alone does not make this view observe the text, and
+    /// the palette stayed closed while the field showed the slash.
+    private var showsSlashPalette: Bool {
+        let trimmed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("/") && !trimmed.contains(" ")
+    }
+
+    private var slashPalette: some View {
+        SlashCommandPalette(
+            entries: slashEntries,
+            isLoading: isSlashLoading,
+            onInsertChip: { entry in
+                // The chip is the whole token: the palette's rows are the
+                // command names themselves.
+                text = entry.token
+            },
+            onInsertToken: { token in
+                text = token
+            },
+            onRun: { entry in
+                text = ""
+                onSend(entry.token)
+            }
+        )
+        .frame(maxHeight: 320)
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusPanel, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Metrics.radiusPanel, style: .continuous)
+                .strokeBorder(Palette.separator, lineWidth: Metrics.hairline)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 18, y: 6)
+    }
 
     private var card: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -46,6 +90,21 @@ struct Composer: View {
             .buttonStyle(.plain)
             .accessibilityLabel("附加檔案")
 
+            // A Chinese keyboard has no "/" key, so the composer offers one.
+            // It writes the draft straight into the store: the binding alone
+            // does not make this view observe the change.
+            Button {
+                let current = store.draft
+                store.draft = current.hasPrefix("/") ? current : "/" + current
+            } label: {
+                Text("/")
+                    .font(Typo.monoTitle)
+                    .foregroundStyle(Palette.textTertiary)
+                    .frame(width: 22, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("指令")
+
             TextField("說些什麼…", text: $text, axis: .vertical)
                 .font(Typo.field)
                 .foregroundStyle(Palette.textPrimary)
@@ -53,6 +112,11 @@ struct Composer: View {
                 .focused($isFocused)
                 .submitLabel(.send)
                 .onSubmit(send)
+                // The binding alone does not make this view observe the text:
+                // the field updates its own display, and the view never
+                // re-rendered, so the "/" palette never opened. Reading the
+                // value here is what registers the dependency.
+                .onChange(of: text) { _, _ in }
                 .padding(.vertical, 8)
 
             if isStreaming {

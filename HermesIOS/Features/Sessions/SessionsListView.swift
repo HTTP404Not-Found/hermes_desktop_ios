@@ -230,6 +230,12 @@ struct SessionsListView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
+                    store.startNewSession()
+                    router.selectedTab = .chat
+                } label: {
+                    Label("新對話", systemImage: "square.and.pencil")
+                }
+                Button {
                     showImport = true
                 } label: {
                     Label("匯入對話", systemImage: "square.and.arrow.down")

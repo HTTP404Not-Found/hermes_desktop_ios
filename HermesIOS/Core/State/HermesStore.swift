@@ -52,7 +52,12 @@ final class HermesStore {
     private(set) var previewArtifacts: [PreviewArtifact] = []
 
     // Conversation
+    /// The durable session key: what REST and `session.resume` address.
     var currentSessionID: String?
+    /// The id the gateway's live session answers to. `session.create` and
+    /// `session.resume` hand it back, and every session-scoped RPC takes it —
+    /// the stored key is refused with 4001.
+    private(set) var runtimeSessionID: String?
     private(set) var isStreaming = false
     private(set) var activeToolCalls: [HermesToolCall] = []
     private(set) var pendingReasoning = ""
@@ -237,13 +242,27 @@ final class HermesStore {
 
     func openSession(_ session: SessionInfo) async {
         currentSessionID = session.id
+        runtimeSessionID = nil
         do {
-            let response = try await client.sessionMessages(id: session.id, limit: 200)
+            // The latest page: a long conversation opened on its oldest
+            // messages reads as the wrong conversation.
+            let response = try await client.sessionMessages(id: session.id, limit: 200, order: "latest")
             turns = HermesTurn.transcript(from: response.messages ?? [])
         } catch {
             lastError = Self.describe(error)
             turns = []
         }
+    }
+
+    /// Start a fresh conversation. The gateway mints the session on the first
+    /// message; nothing is created here.
+    func startNewSession() {
+        guard !isStreaming else { return }
+        currentSessionID = nil
+        runtimeSessionID = nil
+        turns = []
+        activeToolCalls = []
+        pendingReasoning = ""
     }
 
     func deleteSession(_ session: SessionInfo) async {
@@ -252,6 +271,7 @@ final class HermesStore {
             sessions.removeAll { $0.id == session.id }
             if currentSessionID == session.id {
                 currentSessionID = nil
+                runtimeSessionID = nil
                 turns = []
             }
         } catch {
@@ -279,6 +299,39 @@ final class HermesStore {
         }
     }
 
+    /// The "/" palette's entries, from the gateway.
+    ///
+    /// The desktop asks `complete.slash` for the list, so the phone shows the
+    /// commands this deployment actually has — the goal commands, the skills,
+    /// the options — instead of a hardcoded table that goes stale.
+    func slashCompletions(for text: String) async -> [SlashCommandEntry] {
+        guard text.hasPrefix("/") else { return [] }
+        var params: [String: HermesValue] = ["text": .string(text)]
+        // The live session, when there is one: that is what binds the list to
+        // the session's own profile and project skills.
+        if let sessionID = runtimeSessionID ?? currentSessionID { params["session_id"] = .string(sessionID) }
+        guard let result = try? await socket.call("complete.slash", params: params),
+              case .object(let fields) = result,
+              let items = fields["items"]?.array
+        else { return [] }
+
+        return items.compactMap { item -> SlashCommandEntry? in
+            guard case .object(let entry) = item else { return nil }
+            let name = entry["text"]?.string ?? entry["display"]?.string ?? ""
+            guard !name.isEmpty else { return nil }
+            let display = entry["display"]?.string ?? name
+            let meta = entry["meta"]?.string ?? ""
+            let kind: SlashCommandEntry.Kind = entry["kind"]?.string == "skill" ? .skill : .command
+            return SlashCommandEntry(
+                id: "gw:\(name)",
+                name: display,
+                description: meta,
+                kind: kind,
+                token: name
+            )
+        }
+    }
+
     func search(_ query: String) async -> [SessionSearchResult] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
         return (try? await client.searchSessions(query: query)) ?? []
@@ -286,16 +339,11 @@ final class HermesStore {
 
     // MARK: - Messaging
 
-    /// Send a turn. The gateway's own rules apply: the socket must be
-    /// attached to the session first, the submit is idempotent on
-    /// `submission_id`, and completion arrives as an event rather than as the
-    /// RPC's return.
+    /// Send a turn. A new chat is created on the gateway first; the turn is
+    /// then admitted under the live session's id and streams as events.
     func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isStreaming else { return }
-
-        let sessionID = currentSessionID ?? UUID().uuidString
-        currentSessionID = sessionID
 
         var userTurn = HermesTurn(id: UUID().uuidString, role: .user)
         userTurn.text = trimmed
@@ -311,57 +359,105 @@ final class HermesStore {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
-            await self.runTurn(sessionID: sessionID, text: trimmed, turnID: assistant.id)
+            await self.runTurn(text: trimmed, turnID: assistant.id)
             await self.loadSessions()
         }
     }
 
-    private func runTurn(sessionID: String, text: String, turnID: String) async {
+    private func runTurn(text: String, turnID: String) async {
         let events = await socket.events()
-
-        // The gateway refuses session verbs unless this socket is attached to
-        // the session. Resuming with the history omitted is the attach.
-        if let snapshot = try? await socket.call(
-            "session.resume",
-            params: [
-                "session_id": .string(sessionID),
-                "defer_history": .bool(true),
-                "omit_messages": .bool(true),
-            ]
-        ) {
-            if case .object(let fields) = snapshot,
-               let generation = fields["execution_generation"]?.number {
-                executionGenerations[sessionID] = Int(generation)
+        // Events are applied as they arrive, so a slow admission receipt can
+        // never hold the reply back.
+        let consumer = Task { [weak self] in
+            guard let self else { return }
+            for await event in events {
+                apply(event, turnID: turnID)
+                // Only the completion ends a turn: an `error` event is a
+                // session-level failure the gateway reports before it.
+                if case .completed = event { break }
             }
         }
 
-        // The submit is admitted, not completed: its receipt comes back
-        // quickly, while the turn itself streams.
-        let submitTask = Task { [socket] in
-            _ = try? await socket.call(
+        do {
+            let runtime = try await attach(storedSessionID: currentSessionID)
+            runtimeSessionID = runtime
+            _ = try await socket.call(
                 "prompt.submit",
+                params: ["session_id": .string(runtime), "text": .string(text)]
+            )
+        } catch {
+            // A refused turn streams nothing; without this the bubble spins
+            // forever and the reason never reaches the reader.
+            if !Task.isCancelled { lastError = Self.describe(error) }
+            consumer.cancel()
+            await consumer.value
+            finishTurn(turnID: turnID)
+            return
+        }
+
+        await withTaskCancellationHandler {
+            await consumer.value
+        } onCancel: {
+            consumer.cancel()
+        }
+        finishTurn(turnID: turnID)
+        await fillTurnFromTranscript(turnID: turnID)
+    }
+
+    /// The id the gateway addresses this session by, creating the session when
+    /// the chat is new. The gateway mints both ids; a client-invented key is
+    /// refused with 4007.
+    private func attach(storedSessionID: String?) async throws -> String {
+        if let storedSessionID {
+            let snapshot = try await socket.call(
+                "session.resume",
                 params: [
-                    "session_id": .string(sessionID),
-                    "text": .string(text),
-                    "submission_id": .string(UUID().uuidString),
+                    "session_id": .string(storedSessionID),
+                    "defer_history": .bool(true),
+                    "omit_messages": .bool(true),
                 ]
             )
-        }
-
-        for await event in events {
-            apply(event, turnID: turnID)
-            switch event {
-            case .completed, .error:
-                submitTask.cancel()
-                finishTurn(turnID: turnID)
-                return
-            default:
-                continue
+            guard let runtime = snapshot.object?["session_id"]?.string, !runtime.isEmpty else {
+                throw HermesError.decoding("session.resume 沒有回傳 session_id")
             }
+            if let generation = snapshot.object?["execution_generation"]?.number {
+                executionGenerations[runtime] = Int(generation)
+            }
+            return runtime
         }
 
-        submitTask.cancel()
-        finishTurn(turnID: turnID)
+        let created = try await socket.call("session.create", params: ["source": .string("desktop")])
+        guard let fields = created.object,
+              let runtime = fields["session_id"]?.string, !runtime.isEmpty,
+              let stored = fields["stored_session_id"]?.string, !stored.isEmpty
+        else {
+            throw HermesError.decoding("session.create 沒有回傳 session_id 與 stored_session_id")
+        }
+        currentSessionID = stored
+        return runtime
+    }
+
+    /// Fill an empty assistant bubble from the gateway's own transcript.
+    ///
+    /// The turn is addressed by its local id, so the row the reader sees is
+    /// the one that changes; the transcript is the authority for what the
+    /// agent actually said.
+    private func fillTurnFromTranscript(turnID: String) async {
+        guard let sessionID = currentSessionID,
+              let index = turns.firstIndex(where: { $0.id == turnID }),
+              // Only the text decides: a turn that ran tools but streamed no
+              // words is exactly the case this covers.
+              turns[index].text.isEmpty
+        else { return }
+        guard let response = try? await client.sessionMessages(id: sessionID, limit: 40, order: "latest"),
+              let messages = response.messages, !messages.isEmpty
+        else { return }
+
+        // The last assistant message is the answer to the turn that just ran.
+        guard let answer = messages.last(where: { $0.resolvedRole == .assistant }) else { return }
+        let text = answer.resolvedText
+        guard !text.isEmpty else { return }
+        turns[index].text = text
     }
 
     private func finishTurn(turnID: String) {
@@ -387,13 +483,8 @@ final class HermesStore {
 
     /// Stop the running turn on the gateway (the desktop's Stop button).
     func interruptTurn() async {
-        guard let sessionID = currentSessionID else { return }
-        let generation = executionGenerations[sessionID]
-        var params: [String: HermesValue] = ["session_id": .string(sessionID)]
-        if let generation {
-            params["execution_generation"] = .number(Double(generation))
-        }
-        _ = try? await socket.call("session.interrupt", params: params)
+        guard let runtimeSessionID else { return }
+        _ = try? await socket.call("session.interrupt", params: ["session_id": .string(runtimeSessionID)])
         cancelStreaming()
     }
 
@@ -404,14 +495,14 @@ final class HermesStore {
         pendingPrompts.removeAll { $0.id == promptID }
 
         if request.answersViaRPC {
+            // The contract names the prompt `request_id`; anything else is
+            // refused as an unknown param before the decision is delivered.
             var params: [String: HermesValue] = [
                 "session_id": request.params["session_id"] ?? .string(""),
-                "prompt_id": .string(promptID),
+                "request_id": .string(promptID),
                 "choice": .string(choice),
             ]
-            if let generation = generation(for: request) {
-                params["execution_generation"] = .number(Double(generation))
-            }
+            if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
             _ = try? await socket.call("approval.respond", params: params)
             return
         }
@@ -516,7 +607,7 @@ final class HermesStore {
                 turns[index].toolCalls[callIndex].state = .running
             }
 
-        case .toolCallEnd(let id, let name, let state, let output, let durationSeconds, let isError):
+        case .toolCallEnd(let id, let name, let state, let output, let durationSeconds, let isError, let headline):
             let finished = Date()
             if let callIndex = activeToolCalls.firstIndex(where: { $0.id == id }) {
                 activeToolCalls[callIndex].state = state
@@ -538,7 +629,8 @@ final class HermesStore {
                 output: output ?? "",
                 isError: isError,
                 preview: output?.prefix(240).description,
-                duration: durationSeconds
+                duration: durationSeconds,
+                headline: headline
             )
 
         case .usage(let input, let output, let cost):
@@ -557,8 +649,10 @@ final class HermesStore {
         case .error(let message):
             lastError = message
 
-        case .completed:
-            break
+        case .completed(_, let finalText):
+            if let finalText, !finalText.isEmpty, turns[index].text.isEmpty {
+                turns[index].text = finalText
+            }
         }
     }
 

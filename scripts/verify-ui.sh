@@ -39,6 +39,7 @@ start_mock() {
 start_mock 8799 MOCK_AUTH=1 MOCK_AUTH_HIDE=1
 start_mock 8797 MOCK_AUTH=1 MOCK_DENY_CAPABILITIES=1 MOCK_DEPLOYMENT_TOKEN=t
 start_mock 8798 MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=flaky-token
+start_mock 8796 MOCK_WHOLE_REPLY=1
 
 xcodebuild test \
   -project HermesIOS.xcodeproj \

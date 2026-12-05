@@ -160,10 +160,33 @@ actor HermesGatewaySocket {
             payload["params"] = .object(params)
         }
 
-        try await send(payload)
-
+        // The waiter is registered BEFORE the request goes out. A fast answer
+        // — `complete.slash` answers in a millisecond — could arrive while
+        // this function was still sending, and an answer with no waiter
+        // registered is dropped: the caller then waited forever. That showed
+        // up as an empty command palette and as the occasional RPC that never
+        // answered.
         return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = Pending(method: method, continuation: continuation)
+            Task { [weak self] in
+                guard let self else { return }
+                // Registered on the actor before the request goes out.
+                await self.register(id: id, method: method, payload: payload, continuation: continuation)
+            }
+        }
+    }
+
+    /// Register the waiter, then send.
+    private func register(
+        id: Int,
+        method: String,
+        payload: [String: HermesValue],
+        continuation: CheckedContinuation<HermesValue, Error>
+    ) async {
+        pending[id] = Pending(method: method, continuation: continuation)
+        do {
+            try await send(payload)
+        } catch {
+            pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
         }
     }
 
@@ -504,7 +527,7 @@ actor HermesGatewaySocket {
             return .toolCallStart(
                 id: toolID,
                 name: payload["name"] as? String ?? "tool",
-                arguments: nil
+                arguments: (payload["args"] as? [String: Any])?.mapValues(Self.toValue)
             )
 
         case "tool.progress":
@@ -517,13 +540,20 @@ actor HermesGatewaySocket {
 
         case "tool.complete":
             guard let toolID = payload["tool_id"] as? String else { return nil }
+            // The result is a string for most tools and a document for the
+            // ones that answer with data; reading it as a string alone left
+            // those rows blank. `summary` is the gateway's own one-liner and
+            // is all some tools carry.
+            let raw = payload["result_text"] ?? payload["result"]
+            let summary = payload["summary"] as? String
             return .toolCallEnd(
                 id: toolID,
                 name: payload["name"] as? String ?? "tool",
                 state: .succeeded,
-                output: payload["result_text"] as? String ?? payload["result"] as? String,
+                output: ToolOutput.text(raw) ?? summary,
                 durationSeconds: payload["duration_s"] as? Double,
-                isError: false
+                isError: false,
+                headline: ToolOutput.headline(raw) ?? summary
             )
 
         case "session.usage":
@@ -534,15 +564,17 @@ actor HermesGatewaySocket {
             )
 
         case "message.complete":
-            let status = payload["status"] as? String
-            if status == "error" {
-                return .error(
-                    (payload["error"] as? [String: Any])?["message"] as? String
-                        ?? payload["failure_reason"] as? String
-                        ?? "對話未完成"
-                )
-            }
-            return .completed(sessionID: sessionID)
+            // The turn ended, whatever its outcome: the status is complete,
+            // error or interrupted. A failed turn explains itself in `text`,
+            // and `error` is a plain string.
+            let text = ToolOutput.text(payload["text"])
+            let failure = Self.text(payload["error"])
+            let reason = Self.text(payload["failure_reason"])
+            let explanation = failure.isEmpty ? reason : failure
+            return .completed(
+                sessionID: sessionID,
+                finalText: (text?.isEmpty == false) ? text : (explanation.isEmpty ? nil : explanation)
+            )
 
         case "error":
             return .error(payload["message"] as? String ?? "未知錯誤")
@@ -564,8 +596,12 @@ actor HermesGatewaySocket {
         case let v as Bool: return .bool(v)
         case let v as NSNumber:
             return CFGetTypeID(v) == CFBooleanGetTypeID() ? .bool(v.boolValue) : .number(v.doubleValue)
-        case let v as [Any]: return .array(v.map(toValue))
+        // The dictionary case comes first on purpose: Swift's arrays are
+        // covariant, so `[String: Any]` also casts to `[Any]` and the object
+        // would be swallowed by the array case — every RPC answer read as a
+        // list, and the caller looking for `.object` got nothing.
         case let v as [String: Any]: return .object(v.mapValues(toValue))
+        case let v as [Any]: return .array(v.map(toValue))
         default: return .null
         }
     }
