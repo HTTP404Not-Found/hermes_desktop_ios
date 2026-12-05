@@ -628,37 +628,44 @@ final class HermesIOSUITests: XCTestCase {
         shot("chat-streamed")
     }
 
+    /// Opens the mock's own first conversation from the list.
+    ///
+    /// It is found by search: the mock keeps every conversation a run creates,
+    /// so the fixture can be far down the list.
+    private func openFixtureConversation() {
+        openTab("記錄")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "the list has no search field")
+        search.tap()
+        search.typeText("把 Hermes desktop")
+        let row = app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the mock's first session is not in the list")
+        row.tap()
+        sleep(2)
+    }
+
     /// An existing conversation takes a new turn: the gateway resumes it under
     /// its stored key and the turn runs under the id it hands back.
     func testResumedSessionStreamsAReply() {
-        openTab("記錄")
-        let session = app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch
-        XCTAssertTrue(session.waitForExistence(timeout: 10), "the mock's first session is not in the list")
-        session.tap()
-        sleep(2)
-        XCTAssertTrue(
-            app.staticTexts["把 Hermes desktop 移植到 iOS"].waitForExistence(timeout: 10),
-            "the conversation did not open"
-        )
+        openFixtureConversation()
 
-        send("整理一下進度")
+        send("失敗")
+        // A turn only the resumed conversation can produce: the mock ends this
+        // one with its own words, so the reply cannot be an older one.
         XCTAssertTrue(
-            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "上游逾時")).firstMatch
                 .waitForExistence(timeout: 20),
-            "the reply never arrived in a resumed conversation"
+            "the resumed conversation never ran the turn"
         )
         shot("chat-resumed")
     }
 
     /// Once a conversation is open there has to be a way back to a new one.
     func testNewChatFromAnOpenConversation() {
-        openTab("記錄")
-        let session = app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch
-        XCTAssertTrue(session.waitForExistence(timeout: 10), "the mock's first session is not in the list")
-        session.tap()
-        sleep(2)
+        openFixtureConversation()
+        let firstWords = "幫我看一下例程列表為什麼是空的。"
         XCTAssertTrue(
-            app.staticTexts["把 Hermes desktop 移植到 iOS"].waitForExistence(timeout: 10),
+            app.staticTexts[firstWords].waitForExistence(timeout: 10),
             "the conversation did not open"
         )
 
@@ -674,7 +681,7 @@ final class HermesIOSUITests: XCTestCase {
             "the chat did not return to a new conversation"
         )
         XCTAssertFalse(
-            app.staticTexts["把 Hermes desktop 移植到 iOS"].exists,
+            app.staticTexts[firstWords].exists,
             "the old transcript is still on screen"
         )
         shot("chat-new")
@@ -826,6 +833,12 @@ final class HermesIOSUITests: XCTestCase {
     func testSessionsListAndDetail() {
         openTab("記錄")
         shot("sessions-list")
+        // The mock keeps every conversation the run creates, so the fixture is
+        // found by search rather than by scrolling.
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "the list has no search field")
+        search.tap()
+        search.typeText("把 Hermes desktop")
         XCTAssertTrue(
             app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch.waitForExistence(timeout: 10),
             "the mock's first session is not in the list"
