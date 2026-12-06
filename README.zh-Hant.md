@@ -23,11 +23,11 @@
 </p>
 
 <table>
-<tr><td><b>會串流的對話</b></td><td>逐字回覆，支援 Markdown 與程式碼區塊；思考過程可折疊；工具呼叫附輸出與耗時；停止鍵會真的在閘道器上中斷這一輪。</td></tr>
+<tr><td><b>會串流的對話</b></td><td>逐字回覆，支援 Markdown 與程式碼區塊；思考過程可折疊；工具呼叫附輸出與耗時；輸入 `/` 會列出這個閘道器的指令；停止鍵會中止手機上的這一輪並斷開連線。</td></tr>
 <tr><td><b>核准與澄清</b></td><td>代理需要授權或答案時，會有一張卡片擋住這一輪，直到你選擇——一次、永遠允許、附理由拒絕，或回答它的問題。</td></tr>
 <tr><td><b>用登入，不是貼權杖</b></td><td>對外的閘道器走 RFC 8252 的 native PKCE：系統瀏覽器開它的登入頁，授權碼回到一個臨時的本機監聽器，權杖存進 Keychain。</td></tr>
 <tr><td><b>工作區帶著走</b></td><td>專案樹、檔案預覽、可暫存與捨棄的變更審查、代理執行過的 shell 逐字稿，以及最近對話產出的素材庫。</td></tr>
-<tr><td><b>其他一切</b></td><td>技能、工具集、MCP 伺服器、代理、連接器、外掛、技能市集、含排程與執行記錄的例程、訊息平台、Webhooks、收件匣、記憶圖譜、指令中心。</td></tr>
+<tr><td><b>其他一切</b></td><td>技能、工具集、MCP 伺服器、代理（可分組到自訂的 Section）、連接器、外掛、技能市集、含排程與執行記錄的例程、訊息平台、Webhooks、收件匣、記憶圖譜、指令中心。</td></tr>
 <tr><td><b>對齊桌面版的設定</b></td><td>連線、供應商、外觀、含備援的模型、語音、記憶、委派、外掛、用量、進階、診斷、關於。</td></tr>
 </table>
 
@@ -165,6 +165,8 @@ TEAM=ABCDE12345 BUNDLE_ID=com.you.hermesios sh scripts/build-ipa.sh
 ```
 
 有簽章身分時會封存並匯出可安裝的 IPA；沒有時仍會產出未簽章的 `build/HermesIOS-unsigned.ipa`，必須用你自己的 Apple ID 透過 Xcode、Sideloadly 或 AltStore 重簽——iOS 不會安裝未簽章的 App。免費 Apple ID 可用，但七天後失效。
+
+最新版的未簽章 IPA 附在 [GitHub Releases](https://github.com/HTTP404Not-Found/hermes_desktop_ios/releases/latest)；每個版本修了什麼，見 `docs/RELEASE_NOTES.md`。
 
 ## 專案結構
 

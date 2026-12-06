@@ -1,4 +1,4 @@
-# Hermes for iOS 1.0
+# Hermes for iOS 1.0.1
 
 把 Hermes desktop 移植到 iPhone 與 iPad 的第一個版本。
 
