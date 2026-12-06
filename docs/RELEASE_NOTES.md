@@ -1,6 +1,21 @@
-# Hermes for iOS 1.0.1
+# Hermes for iOS 1.0.2
 
 把 Hermes desktop 移植到 iPhone 與 iPad 的第一個版本。
+
+## 這次修掉：實機回報的四個問題
+
+實機回報的四個問題都出在對話畫面上：附加內容的選單按了沒有反應、工具結果被印成原始 JSON、回答交付的檔案沒有辦法取得，以及少了一個新增對話與切換舊對話的入口。
+
+1. **附加內容的選單按了沒有反應** — 輸入框的迴紋針會開出「附加」面板，但每一列以前都沒有動作。現在「圖片」會開系統相簿挑選器、「拍照」會開相機（沒有相機的裝置不會顯示這一列）、「檔案」會在伺服器的工作區樹裡挑選、「終端機輸出」會把終端機的輸出貼進輸入框並圍成程式碼區塊。選好的圖片與檔案會以可移除的標籤顯示在輸入框上方，送出時一併傳給閘道器；只送圖片、沒有文字時，會以「這張圖片裡有什麼？」送出。
+2. **工具結果被印成原始 JSON** — 重開舊對話時，儲存的工具結果以前會在「工具」標籤下印出 `{"output": …, "exit_code": 0, "error": null}` 這種封裝。現在每個結果會併回它回答的那次工具呼叫；對話裡找不到對應呼叫的結果，則自己成為一張工具卡。回報失敗的結果會顯示為失敗，判定規則與桌面版相同：exit code 非零只有在指令沒有印出任何內容時才算失敗。
+3. **回答交付的檔案沒有辦法取得** — 回答以 `MEDIA:/path` 標籤交付檔案時，現在回答下方會有一張卡片顯示檔名，附「下載」（從閘道器取回檔案後交給分享面板）與「開啟預覽」（在 App 內預覽 PDF、圖片、HTML 與文字；其他格式會顯示無法預覽，但仍可下載）。`MEDIA:` 那一行不再留在內文裡。
+4. **新增對話與切換舊對話** — 輸入框旁現在有一顆新增對話按鈕（square.and.pencil）。頂端工具列的「對話清單」按鈕，或從左緣滑入，會滑出依日期分組、可搜尋的對話抽屜；點一則就開啟它，新對話則開一場新的。回合串流中不能切換對話。
+
+另外修掉：
+
+- **假閘道器**：`scripts/mock-gateway.py` 現在以閘道器真實的線路形狀送出工具列、一份 `MEDIA:` PDF、`/api/fs/read-data-url`，以及附加內容的 RPC（參數檢查比照真實閘道器的嚴格標準）。
+- **測試隔離**：`scripts/verify-ui.sh` 每次執行都會重啟假閘道器，測試不再依賴上一輪累積下來的對話。
+- **新增五項 UI 測試**：`testToolRowsReadAsTools`、`testImageAttachmentReachesTheGateway`、`testFileAttachmentReachesTheGateway`、`testAttachmentSheetOpensThePhotoPicker`、`testHistoryDrawer`。預設執行 24 項 UI 測試，另有 2 項需手動啟用的測試會略過。
 
 ## 內容
 
@@ -104,7 +119,7 @@
 ## 驗證
 
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
-- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 19 項 UI 測試，涵蓋每個分頁、串流回覆、工具輸出、核准與澄清（回答後回合真的繼續）、舊對話續聊、回到新對話、失敗回合顯示原因、代理 Section、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
+- 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 24 項 UI 測試，涵蓋每個分頁、串流回覆、工具輸出、核准與澄清（回答後回合真的繼續）、舊對話續聊、回到新對話、失敗回合顯示原因、代理 Section、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
 - **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.6）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）。`testLiveServerTurn` 在同一個後端跑一輪真實對話：沙盒沒有模型憑證，所以閘道器回的是它自己的失敗說明——這仍然證明這一輪被接受並執行完畢
 - **真實閘道器的回合契約**：`scripts/probe-turn.py` 對同一個後端印出 `session.create`／`session.resume` 的兩個 id、`prompt.submit` 接受與拒絕的參數、事件順序
 - 缺欄位回歸：`MOCK_SPARSE_FLAGS=1` 的假閘道器會移除 `scheduler_owned` / `is_active` / `pinned`，用來證明缺少旗標鍵不會再讓列表解析失敗

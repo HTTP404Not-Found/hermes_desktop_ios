@@ -1,0 +1,202 @@
+import SwiftUI
+
+/// The chat's history, slid out from the leading edge.
+///
+/// The desktop keeps its sessions in a sidebar beside the conversation; on a
+/// phone the same list slides over the chat, so a previous conversation is one
+/// swipe away instead of a tab away.
+struct ChatHistoryDrawer: View {
+    @Environment(HermesStore.self) private var store
+    @Environment(AppSettings.self) private var settings
+    @Environment(AppRouter.self) private var router
+
+    @State private var query = ""
+    @State private var searchResults: [SessionSearchResult] = []
+    @State private var isSearching = false
+
+    private var accent: Color { settings.accent.fill }
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                newSession
+                SearchField(text: $query, placeholder: "搜尋對話")
+                    .padding(.horizontal, Metrics.space4)
+                    .padding(.bottom, Metrics.space2)
+                content
+            }
+            .frame(width: min(320, geometry.size.width * 0.85), alignment: .top)
+            .frame(maxHeight: .infinity)
+            .background(Palette.sidebar)
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(Palette.separator)
+                    .frame(width: Metrics.hairline)
+            }
+            .shadow(color: .black.opacity(0.35), radius: Metrics.shadowFloating.radius, x: 6, y: 0)
+        }
+        .task(id: query) { await runSearch() }
+    }
+
+    // MARK: - Pieces
+
+    private var header: some View {
+        HStack {
+            Text("對話")
+                .font(Typo.section)
+                .foregroundStyle(Palette.textPrimary)
+            Spacer()
+            Button("關閉") { close() }
+                .font(Typo.callout)
+                .foregroundStyle(accent)
+        }
+        .padding(.horizontal, Metrics.space4)
+        .padding(.top, Metrics.space5)
+        .padding(.bottom, Metrics.space3)
+    }
+
+    private var newSession: some View {
+        Button {
+            store.startNewSession()
+            close()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 22)
+                Text("新對話")
+                    .font(Typo.body.weight(.semibold))
+                    .foregroundStyle(Palette.textPrimary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Metrics.space4)
+            .padding(.vertical, Metrics.space3)
+            // The empty stretch beside the label is a spacer, which takes no
+            // taps: without this only the icon and the text are the button.
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Switching away mid-turn would drop the rest of its events.
+        .disabled(store.isStreaming)
+        .opacity(store.isStreaming ? Metrics.disabledOpacity : 1)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if store.isLoadingSessions && store.sessions.isEmpty && query.isEmpty {
+            ProgressView("正在載入對話…")
+                .font(Typo.callout)
+                .foregroundStyle(Palette.textSecondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if groups.isEmpty {
+            EmptyStateView(
+                systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass",
+                title: query.isEmpty ? "尚無對話" : "找不到符合的對話",
+                message: query.isEmpty ? "在「對話」分頁開始第一場對話。" : "試試其他關鍵字。"
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.items) { item in
+                            row(item)
+                        }
+                    } header: {
+                        Text(group.bucket.title)
+                            .font(Typo.caption)
+                            .foregroundStyle(Palette.textTertiary)
+                            .textCase(.uppercase)
+                            .tracking(0.6)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .listSectionSpacing(Metrics.space3)
+            .refreshable { await store.loadSessions() }
+        }
+    }
+
+    private func row(_ item: SessionListItem) -> some View {
+        Button {
+            Task {
+                await store.openSession(item.session)
+                close()
+            }
+        } label: {
+            SessionRowView(item: item, accent: accent, showsCheck: store.currentSessionID == item.id)
+                // The whole row is the target, not only the text in it.
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isStreaming)
+        .listRowInsets(
+            EdgeInsets(
+                top: Metrics.space2,
+                leading: Metrics.space4,
+                bottom: Metrics.space2,
+                trailing: Metrics.space4
+            )
+        )
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
+    // MARK: - Data
+
+    private var items: [SessionListItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return store.sessions.map { SessionListItem(session: $0, failureStreak: 0) }
+        }
+        if !searchResults.isEmpty {
+            return searchResults.map { result in
+                let known = store.sessions.first { $0.id == result.sessionID }
+                return SessionListItem(result: result, known: known, failureStreak: 0)
+            }
+        }
+        // The gateway's index missed it — fall back to what the loaded page
+        // carries so a search never comes up empty for no reason.
+        let lowered = trimmed.lowercased()
+        return store.sessions
+            .filter {
+                $0.displayTitle.lowercased().contains(lowered)
+                    || ($0.preview ?? "").lowercased().contains(lowered)
+            }
+            .map { SessionListItem(session: $0, failureStreak: 0) }
+    }
+
+    private var groups: [SessionGroup] {
+        var buckets: [SessionDateBucket: [SessionListItem]] = [:]
+        for item in items {
+            buckets[SessionClock.bucket(for: item.date), default: []].append(item)
+        }
+        return SessionDateBucket.allCases.compactMap { bucket in
+            guard let items = buckets[bucket], !items.isEmpty else { return nil }
+            return SessionGroup(bucket: bucket, items: items)
+        }
+    }
+
+    private func runSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+        isSearching = true
+        try? await Task.sleep(for: .milliseconds(280))
+        guard !Task.isCancelled else { return }
+        searchResults = await store.search(trimmed)
+        isSearching = false
+    }
+
+    private func close() {
+        withAnimation(.easeOut(duration: 0.25)) {
+            router.isSidebarPresented = false
+        }
+    }
+}

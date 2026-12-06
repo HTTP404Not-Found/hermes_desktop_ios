@@ -214,8 +214,14 @@ struct HermesTurn: Identifiable, Hashable {
             let name = fields["name"]?.string ?? fields["function"]?.object?["name"]?.string ?? "tool"
             let callID = fields["id"]?.string ?? fields["call_id"]?.string ?? UUID().uuidString
             var args: [String: HermesValue] = [:]
-            if let a = fields["arguments"]?.object {
-                args = a.mapValues { $0.hermesValue }
+            // The gateway stores the arguments as the JSON string the model
+            // emitted, under `function.arguments`.
+            let raw = fields["function"]?.object?["arguments"] ?? fields["arguments"]
+            if let object = raw?.object {
+                args = object.mapValues(\.hermesValue)
+            } else if let text = raw?.string,
+                      let object = ToolOutput.json(text) as? [String: Any] {
+                args = object.mapValues(HermesGatewaySocket.toValue)
             }
             calls.append(
                 HermesToolCall(id: callID, name: name, arguments: args, state: .succeeded, startedAt: nil, finishedAt: nil)
@@ -226,21 +232,69 @@ struct HermesTurn: Identifiable, Hashable {
 }
 
 extension HermesTurn {
-    /// Build a transcript, pairing every `tool` message's output with the call
-    /// it answers. The gateway keeps them as separate rows, but a tool row is
-    /// only readable when the command and what it printed sit together.
+    /// Build a transcript, folding every `tool` message's output into the call
+    /// it answers.
+    ///
+    /// The gateway keeps a call and its output as separate rows; a tool row is
+    /// only readable when the command and what it printed sit together, and it
+    /// must not also be printed on its own — that is what put raw JSON under a
+    /// "工具" label beside the real card.
     static func transcript(from messages: [SessionMessage]) -> [HermesTurn] {
-        var turns = messages.map(HermesTurn.init(message:))
-        for message in messages where message.resolvedRole == .tool {
-            guard let callID = message.toolCallID, !callID.isEmpty else { continue }
-            let output = message.resolvedText
-            for index in turns.indices where turns[index].toolCalls.contains(where: { $0.id == callID }) {
-                turns[index].toolResults[callID] = HermesToolResult(
-                    toolCallID: callID,
-                    output: output,
-                    isError: false
-                )
+        var turns: [HermesTurn] = []
+        for message in messages {
+            // A row the gateway marks hidden carries nothing for the reader —
+            // except an assistant row, which can still hold the tool calls the
+            // desktop shows. Those stay; only the text goes.
+            if message.displayKind == "hidden" {
+                if message.resolvedRole == .assistant, !(message.toolCalls ?? []).isEmpty {
+                    var turn = HermesTurn(message: message)
+                    turn.text = ""
+                    turns.append(turn)
+                }
+                continue
             }
+            guard message.resolvedRole == .tool else {
+                turns.append(HermesTurn(message: message))
+                continue
+            }
+
+            let output = message.resolvedText
+            let failed = ToolOutput.isError(output)
+            let parsed = ToolOutput.json(output)
+            let headline = ToolOutput.headline(parsed)
+                ?? ToolOutput.firstLine(ToolOutput.readableText(parsed ?? output) ?? output)
+            let callID = message.toolCallID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            // The newest call with that id that is still unanswered: tool-call
+            // ids are not unique across turns.
+            if !callID.isEmpty,
+               let index = turns.indices.reversed().first(where: { i in
+                   turns[i].toolResults[callID] == nil && turns[i].toolCalls.contains { $0.id == callID }
+               }) {
+                turns[index].toolResults[callID] = HermesToolResult(
+                    toolCallID: callID, output: output, isError: failed, headline: headline
+                )
+                if failed, let call = turns[index].toolCalls.firstIndex(where: { $0.id == callID }) {
+                    turns[index].toolCalls[call].state = .failed
+                }
+                continue
+            }
+
+            // Nothing to answer: its assistant row is off the page, or the
+            // gateway stored no id. It still reads as a tool call of its own.
+            let id = callID.isEmpty ? (message.id ?? message.rowID ?? UUID().uuidString) : callID
+            var turn = HermesTurn(id: message.id ?? message.rowID ?? UUID().uuidString, role: .tool)
+            turn.createdAt = message.timestamp ?? Date()
+            turn.toolCalls = [
+                HermesToolCall(
+                    id: id, name: message.toolName ?? "tool", arguments: nil,
+                    state: failed ? .failed : .succeeded, startedAt: nil, finishedAt: nil
+                )
+            ]
+            turn.toolResults = [
+                id: HermesToolResult(toolCallID: id, output: output, isError: failed, headline: headline)
+            ]
+            turns.append(turn)
         }
         return turns
     }

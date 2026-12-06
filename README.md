@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="No dependencies">
-<img src="https://img.shields.io/badge/UI%20tests-19%20passing-00C853?style=for-the-badge" alt="19 UI tests passing">
+<img src="https://img.shields.io/badge/UI%20tests-24%20passing-00C853?style=for-the-badge" alt="24 UI tests passing">
 
 </div>
 
@@ -23,7 +23,7 @@ It talks to your own gateway. Point it at a Hermes server you already run — a 
 </p>
 
 <table>
-<tr><td><b>Chat that streams</b></td><td>Token-by-token replies with Markdown and fenced code, a collapsible reasoning trail, tool calls with their output and duration, a `/` palette listing the gateway's own commands, and a stop control that ends the turn on the phone and drops the connection.</td></tr>
+<tr><td><b>Chat that streams</b></td><td>Token-by-token replies with Markdown and fenced code, a collapsible reasoning trail, tool calls with their output and duration — each result folded into the call it answers, a failed result shown as failed — a `/` palette listing the gateway's own commands, and a stop control that ends the turn on the phone and drops the connection. The paperclip's 附加 sheet adds a photo, a camera shot, a file picked from the server's workspace tree, or terminal output pasted as a fenced block; what you pick sits above the input as removable chips and goes to the gateway with the turn. A file the answer delivers gets a card you can download or preview in the app. A new-chat button sits beside the input, and 對話清單 — or a swipe from the left edge — slides out a searchable drawer of past conversations grouped by date.</td></tr>
 <tr><td><b>Approvals and clarifications</b></td><td>When the agent needs permission or an answer, a sheet blocks the turn until you choose — once, always, deny with a reason, or answer its questions.</td></tr>
 <tr><td><b>Sign in, don't paste tokens</b></td><td>A gateway exposed on the network uses RFC 8252 native PKCE: the system browser opens its login page, the code comes back to a temporary loopback listener, and tokens land in the Keychain.</td></tr>
 <tr><td><b>The workspace, on a phone</b></td><td>Project tree, file previews, a change review with staging and discards, the shell transcript the agent produced, and a library of what recent sessions made.</td></tr>
@@ -99,7 +99,7 @@ Enter the address and the token. The token is sent as `Authorization: Bearer` an
 
 `scripts/mock-gateway.py` is a stand-in gateway whose payloads mirror `hermes_cli/web_routers/*` and `apps/shared/src/gateway-contract.generated.ts`. Its state is real: toggles, renames and deletes survive a refresh. Unknown paths answer 404 and are logged, which is how missing fixtures surface.
 
-It also keeps the real gateway's rules: a session has two ids (the stored key REST and `session.resume` address, and the runtime id `session.create` / `session.resume` hand back for session-scoped RPCs), and the wrong one is refused with 4001; a param the contract does not have is refused with 4000. The mock used to echo whatever id the app sent, which is why the app's wrong id never showed up in a test.
+It also keeps the real gateway's rules: a session has two ids (the stored key REST and `session.resume` address, and the runtime id `session.create` / `session.resume` hand back for session-scoped RPCs), and the wrong one is refused with 4001; a param the contract does not have is refused with 4000. The mock used to echo whatever id the app sent, which is why the app's wrong id never showed up in a test. Tool rows are served in the gateway's real wire shape, alongside a `MEDIA:` PDF, `/api/fs/read-data-url`, and the attachment RPCs with the gateway's strict parameter checks.
 
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
@@ -108,11 +108,11 @@ MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
   python3 scripts/mock-gateway.py                              # refuses one call, then renews
 MOCK_WHOLE_REPLY=1 MOCK_PORT=8796 python3 scripts/mock-gateway.py  # no streaming: the reply arrives whole
 
-scripts/verify-ui.sh                                             # UI tests + screenshots
+scripts/verify-ui.sh                                             # restarts the mock gateways every run; UI tests + screenshots
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 ```
 
-`HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, a tool row that shows what the tool produced, an approval and a clarify whose answer really lets the turn continue, an old conversation that takes a new turn, the way back to a new conversation, agent sections (create, assign, collapse), session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
+`HermesIOSUITests` launches the app, drives it against the mock, and checks the things that break silently: a streamed reply that actually renders, a tool row that shows what the tool produced, tool results in a reopened conversation that read as tools rather than raw JSON, an image and a file that really reach the gateway, an attachment sheet that opens the photo picker, a history drawer that opens and switches conversations, an approval and a clarify whose answer really lets the turn continue, an old conversation that takes a new turn, the way back to a new conversation, agent sections (create, assign, collapse), session detail, every tab, and all four workspace sections. The mock also reacts to prompts — send `核准` for an approval, `澄清` for questions, `失敗` to end a turn with an error.
 
 ### Against a real backend
 
@@ -166,8 +166,9 @@ sends one turn to the real gateway and prints the two ids `session.create` /
 and the events that follow — it is how the app's every turn being refused on a
 device was confirmed.
 
-Current status: the app builds clean, all 19 UI tests pass on iPhone 17 against
-the mock, and the real-backend tests pass across 22 screens and one real turn.
+Current status: the app builds clean, all 24 UI tests pass on iPhone 17 against
+the mock (2 opt-in tests are skipped by default), and the real-backend tests pass
+across 22 screens and one real turn.
 The iPad layout
 was checked the same way. The browser sign-in is verified against the mock with
 a scripted flow (authorize → login → code → token → bearer call → socket

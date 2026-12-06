@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="無第三方相依">
-<img src="https://img.shields.io/badge/UI%20tests-19%20passing-00C853?style=for-the-badge" alt="19 項 UI 測試通過">
+<img src="https://img.shields.io/badge/UI%20tests-24%20passing-00C853?style=for-the-badge" alt="24 項 UI 測試通過">
 
 </div>
 
@@ -23,7 +23,7 @@
 </p>
 
 <table>
-<tr><td><b>會串流的對話</b></td><td>逐字回覆，支援 Markdown 與程式碼區塊；思考過程可折疊；工具呼叫附輸出與耗時；輸入 `/` 會列出這個閘道器的指令；停止鍵會中止手機上的這一輪並斷開連線。</td></tr>
+<tr><td><b>會串流的對話</b></td><td>逐字回覆，支援 Markdown 與程式碼區塊；思考過程可折疊；工具呼叫附輸出與耗時，工具結果會併回它回答的那次呼叫，失敗的結果顯示為失敗；輸入 `/` 會列出這個閘道器的指令；停止鍵會中止手機上的這一輪並斷開連線。迴紋針的「附加」面板可以加入相簿圖片、拍照、從伺服器工作區挑選檔案，或把終端機輸出貼成程式碼區塊，選好的項目以可移除的標籤顯示在輸入框上方，送出時一併傳給閘道器。回答交付檔案時會有一張卡片，可以下載或直接在 App 內預覽。輸入框旁有新增對話按鈕；「對話清單」或從左緣滑入可以拉出依日期分組、可搜尋的對話抽屜。</td></tr>
 <tr><td><b>核准與澄清</b></td><td>代理需要授權或答案時，會有一張卡片擋住這一輪，直到你選擇——一次、永遠允許、附理由拒絕，或回答它的問題。</td></tr>
 <tr><td><b>用登入，不是貼權杖</b></td><td>對外的閘道器走 RFC 8252 的 native PKCE：系統瀏覽器開它的登入頁，授權碼回到一個臨時的本機監聽器，權杖存進 Keychain。</td></tr>
 <tr><td><b>工作區帶著走</b></td><td>專案樹、檔案預覽、可暫存與捨棄的變更審查、代理執行過的 shell 逐字稿，以及最近對話產出的素材庫。</td></tr>
@@ -99,7 +99,7 @@ iOS 會在把主機交給瀏覽器前問一次（「…想使用 127.0.0.1 登�
 
 `scripts/mock-gateway.py` 是一台替身閘道器：酬載形狀對照 `hermes_cli/web_routers/*` 與 `apps/shared/src/gateway-contract.generated.ts`，而且狀態是真的——切換、改名、刪除都活得過一次刷新。未知路徑會回 404 並記在 log，漏掉的 fixture 就是這樣被抓出來的。
 
-它也照真實閘道器的規矩辦事：工作階段有兩個 id（REST 與 `session.resume` 用的儲存 key，以及 `session.create`／`session.resume` 回傳、session-scoped RPC 用的執行期 id），帶錯 id 回 4001；合約裡沒有的參數回 4000。替身以前原樣回傳 App 送來的 id，所以 App 的 id 錯誤在測試裡從來不會出現。
+它也照真實閘道器的規矩辦事：工作階段有兩個 id（REST 與 `session.resume` 用的儲存 key，以及 `session.create`／`session.resume` 回傳、session-scoped RPC 用的執行期 id），帶錯 id 回 4001；合約裡沒有的參數回 4000。替身以前原樣回傳 App 送來的 id，所以 App 的 id 錯誤在測試裡從來不會出現。工具列以閘道器真實的線路形狀送出，另外還有一份 `MEDIA:` PDF、`/api/fs/read-data-url`，以及附加內容用的 RPC——參數檢查比照真實閘道器的嚴格標準。
 
 ```bash
 python3 scripts/mock-gateway.py                                  # 127.0.0.1:8787
@@ -108,11 +108,11 @@ MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=t MOCK_PORT=8798 \
   python3 scripts/mock-gateway.py                              # 拒絕一次呼叫，之後續期
 MOCK_WHOLE_REPLY=1 MOCK_PORT=8796 python3 scripts/mock-gateway.py  # 不串流，回覆整段送達
 
-scripts/verify-ui.sh                                             # 跑 UI 測試並匯出截圖
+scripts/verify-ui.sh                                             # 每次都重啟假閘道器，跑 UI 測試並匯出截圖
 DEVICE="iPad mini (A20 Pro)" OUT=/tmp/ipad-shots scripts/verify-ui.sh
 ```
 
-`HermesIOSUITests` 會啟動 App、對假閘道器操作，檢查那些壞掉時不會出聲的地方：串流回覆真的畫出來、工具列看得到工具產出的內容、核准卡與澄清卡送出後回合真的繼續、舊對話能續聊、可以回到新對話、代理 Section 的新增／指派／收合、對話詳情、每個分頁，以及工作區的四個段落。假閘道器也認得提示詞——送「核准」會發核准請求，送「澄清」會問問題，送「失敗」會讓該輪以錯誤結束。
+`HermesIOSUITests` 會啟動 App、對假閘道器操作，檢查那些壞掉時不會出聲的地方：串流回覆真的畫出來、工具列看得到工具產出的內容、重開的舊對話裡工具結果讀起來像工具而不是原始 JSON、圖片與檔案真的送到閘道器、附加面板會開出相簿挑選器、對話抽屜能開能切換、核准卡與澄清卡送出後回合真的繼續、舊對話能續聊、可以回到新對話、代理 Section 的新增／指派／收合、對話詳情、每個分頁，以及工作區的四個段落。假閘道器也認得提示詞——送「核准」會發核准請求，送「澄清」會問問題，送「失敗」會讓該輪以錯誤結束。
 
 ### 對真實後端測試
 
@@ -155,7 +155,7 @@ xcodebuild test -project HermesIOS.xcodeproj -scheme HermesIOS \
 
 `scripts/probe-proxy.py` 會記下 App 實際送出的標頭並原樣轉發給真實後端——「App 有送憑證、但伺服器不看它」就是這樣才看出來的。`scripts/probe-turn.py` 則是對真實閘道器送一輪對話，把 `session.create`／`session.resume` 回傳的兩個 id、`prompt.submit` 接受與拒絕的參數、以及事件順序印出來——App 的每一輪在實機上被拒，就是這樣確認的。
 
-目前狀態：建置乾淨，19 項 UI 測試在 iPhone 17 上對假閘道器全數通過；對真實後端的 22 個畫面測試與一輪真實對話也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
+目前狀態：建置乾淨，24 項 UI 測試在 iPhone 17 上對假閘道器全數通過（另有 2 項需手動啟用的測試預設略過）；對真實後端的 22 個畫面測試與一輪真實對話也通過，iPad 版面以同樣方式確認。瀏覽器登入是以腳本流程對假閘道器驗證（authorize → 登入 → 授權碼 → 權杖 → Bearer 呼叫 → socket 票證，含重播授權碼會被拒）；最後一段「在系統認證視窗裡打字」無法自動化，所以 UI 測試只驗到「登入頁已開啟」，且預設不啟用。
 
 ## 打包 IPA
 

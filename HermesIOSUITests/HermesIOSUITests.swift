@@ -402,6 +402,19 @@ final class HermesIOSUITests: XCTestCase {
         return reachable
     }
 
+    /// Is a mock listening at this server URL?
+    private func mockGatewayReachable(at server: String) -> Bool {
+        guard let url = URL(string: server + "/api/status") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { reachable = true }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return reachable
+    }
+
     /// A refused call must not sign the user out.
     ///
     /// One 401 used to wipe the stored credential and drop back to the sign-in
@@ -610,6 +623,36 @@ final class HermesIOSUITests: XCTestCase {
                 .waitForExistence(timeout: 20),
             "the streamed reply never arrived"
         )
+
+        // The answer delivered a file: the card is there with both actions,
+        // and the tag that named it is not left in the prose. A drag puts the
+        // keyboard away — it only leaves on a scroll — so the card is in reach.
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        let download = app.buttons["下載"]
+        XCTAssertTrue(download.waitForExistence(timeout: 10), "the delivered file has no card")
+        XCTAssertTrue(app.buttons["開啟預覽"].exists, "the delivered file cannot be previewed")
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "MEDIA:")).firstMatch.exists,
+            "the MEDIA tag is still shown as text"
+        )
+        app.buttons["開啟預覽"].tap()
+        let done = app.buttons["完成"]
+        XCTAssertTrue(done.waitForExistence(timeout: 15), "the preview did not open")
+        XCTAssertFalse(app.staticTexts["無法預覽"].exists, "the PDF preview failed")
+        shot("file-preview")
+        done.tap()
+        // The sheet takes a moment to leave; a download tapped while it is
+        // still on screen lands on the departing sheet.
+        XCTAssertFalse(done.waitForExistence(timeout: 3))
+        // A download hands the file to the share sheet.
+        download.tap()
+        let dismissShare = app.buttons.matching(NSPredicate(format: "label IN %@", ["關閉", "Close"])).firstMatch
+        XCTAssertTrue(dismissShare.waitForExistence(timeout: 20), "downloading the file did not offer it")
+        shot("file-share")
+        dismissShare.tap()
+
         // The tool answered with a document. Its row says what the tool
         // produced, and opening it shows the text inside, not the JSON.
         app.swipeUp()
@@ -626,6 +669,173 @@ final class HermesIOSUITests: XCTestCase {
             "opening the tool output shows no readable text"
         )
         shot("chat-streamed")
+    }
+
+    /// Stored tool rows read as tool calls, not as the JSON the gateway keeps
+    /// them in — including a row whose call is not in the transcript.
+    func testToolRowsReadAsTools() {
+        openFixtureConversation()
+
+        let terminal = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "terminal")).firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "the tool call is not shown as a tool card")
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "\"output\"")).firstMatch.exists,
+            "a tool result is still printed as raw JSON"
+        )
+
+        let outputs = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "工具輸出"))
+        XCTAssertTrue(outputs.element(boundBy: 0).waitForExistence(timeout: 10), "the terminal row has no output")
+        outputs.element(boundBy: 0).tap()
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Unauthorized")).firstMatch
+                .waitForExistence(timeout: 5),
+            "the terminal output does not read as text"
+        )
+
+        // The row with no call of its own is still a tool card.
+        app.swipeUp()
+        XCTAssertTrue(
+            outputs.element(boundBy: 1).waitForExistence(timeout: 10),
+            "the tool row with no call is not shown as a tool"
+        )
+        outputs.element(boundBy: 1).tap()
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "待辦：補上測試")).firstMatch
+                .waitForExistence(timeout: 5),
+            "the tool row with no call shows no readable text"
+        )
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "\\n")).firstMatch.exists,
+            "a tool result still shows escaped newlines"
+        )
+        shot("tool-rows")
+    }
+
+    /// The 圖片 row opens the photo picker, and an attached image reaches the
+    /// gateway with the turn.
+    func testImageAttachmentReachesTheGateway() throws {
+        let server = ProcessInfo.processInfo.environment["HERMES_MOCK_URL"] ?? "http://127.0.0.1:8787"
+        guard mockGatewayReachable(at: server) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", server]
+        // A test cannot drive the system photo picker, so the app starts with
+        // an image already attached.
+        app.launchEnvironment = ["HERMES_TEST_PENDING_IMAGE": "1"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40))
+
+        XCTAssertTrue(
+            app.buttons["移除圖片"].waitForExistence(timeout: 10),
+            "the attached image is not in the composer"
+        )
+        shot("composer-attachment")
+
+        // No words: the image is the message.
+        let send = app.buttons["送出"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已收到 1 張圖片")).firstMatch
+                .waitForExistence(timeout: 30),
+            "the image never reached the gateway"
+        )
+        shot("chat-image-sent")
+    }
+
+    /// A file picked from the server's workspace rides along with the turn.
+    func testFileAttachmentReachesTheGateway() {
+        openTab("對話")
+        app.buttons["附加檔案"].tap()
+        // The Files tab carries the same name, so the row is matched by its
+        // own subtitle.
+        let file = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "從伺服器工作區挑選檔案")
+        ).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "the attachment sheet has no 檔案 row")
+        file.tap()
+
+        let report = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "report.pdf")).firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 10), "the workspace picker does not list the file")
+        // The picker is still sliding up when its rows first appear; a tap
+        // during that animation is lost.
+        sleep(1)
+        report.tap()
+        XCTAssertTrue(app.buttons["移除檔案"].waitForExistence(timeout: 5), "the file is not in the composer")
+
+        send("看一下這份報告")
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 30),
+            "the turn with a file attachment never ran"
+        )
+        // The mock counts only a file the gateway accepted, so this fails when
+        // `file.attach` is never called or is refused.
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已附加 1 個檔案")).firstMatch
+                .waitForExistence(timeout: 30),
+            "the file never reached the gateway"
+        )
+        XCTAssertFalse(app.buttons["移除檔案"].exists, "the attachment stayed in the composer after the send")
+    }
+
+    /// Tapping 圖片 opens the system photo picker.
+    func testAttachmentSheetOpensThePhotoPicker() {
+        openTab("對話")
+        let attach = app.buttons["附加檔案"]
+        XCTAssertTrue(attach.waitForExistence(timeout: 10), "the composer has no attachment button")
+        attach.tap()
+
+        let photo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "圖片")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5), "the attachment sheet has no 圖片 row")
+        photo.tap()
+        // The picker takes over: its own cancel button is the proof.
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 15), "tapping 圖片 did not open the photo picker")
+        shot("attachment-photo-picker")
+        cancel.tap()
+    }
+
+    /// The history slides out from the leading edge, a conversation in it
+    /// opens, and the control beside the input starts a new page.
+    func testHistoryDrawer() {
+        openTab("對話")
+        let list = app.buttons["對話清單"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "the chat has no history button")
+        list.tap()
+
+        let close = app.buttons["關閉"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "the history drawer did not open")
+        let row = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "把 Hermes desktop 移植到 iOS")
+        ).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the history does not list the earlier conversation")
+        shot("chat-history-drawer")
+
+        row.tap()
+        XCTAssertTrue(
+            app.staticTexts["幫我看一下例程列表為什麼是空的。"].waitForExistence(timeout: 10),
+            "picking a conversation from the drawer did not open it"
+        )
+        XCTAssertFalse(close.waitForExistence(timeout: 2), "the drawer stayed open")
+
+        let newPage = app.buttons["新增對話"]
+        XCTAssertTrue(newPage.waitForExistence(timeout: 5), "there is no new-page control next to the input")
+        newPage.tap()
+        XCTAssertTrue(
+            app.staticTexts["新對話"].waitForExistence(timeout: 5),
+            "the chat did not return to a new conversation"
+        )
+        XCTAssertTrue(
+            app.staticTexts["開始新的對話"].waitForExistence(timeout: 5),
+            "the new conversation is not empty"
+        )
+        XCTAssertFalse(
+            app.staticTexts["幫我看一下例程列表為什麼是空的。"].exists,
+            "the conversation opened from the drawer is still on screen"
+        )
+        shot("chat-new-page")
     }
 
     /// Opens the mock's own first conversation from the list.

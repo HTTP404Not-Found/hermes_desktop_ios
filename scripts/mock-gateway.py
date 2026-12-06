@@ -485,6 +485,7 @@ STATE = {
             {"name": "docs", "path": "/Users/you/Documents/hermes_ios/docs", "is_directory": True},
             {"name": "scripts", "path": "/Users/you/Documents/hermes_ios/scripts", "is_directory": True},
             {"name": "README.md", "path": "/Users/you/Documents/hermes_ios/README.md", "is_directory": False},
+            {"name": "report.pdf", "path": "/Users/you/Documents/hermes_ios/report.pdf", "is_directory": False},
         ],
         "/Users/you/Documents/hermes_ios/HermesIOS": [
             {"name": "App", "path": "/Users/you/Documents/hermes_ios/HermesIOS/App", "is_directory": True},
@@ -528,37 +529,57 @@ STATE = {
 
 
 def transcript_for(sid):
-    """A transcript that exercises every row the chat renders."""
-    base = [
+    """A transcript in the shape the gateway's REST transcript really serves:
+    `content` (never `text`), tool calls in the OpenAI shape with their
+    arguments as a JSON string, and a tool row whose content is the tool's own
+    JSON result string."""
+    return [
         {
-            "id": f"{sid}-m1",
+            "id": 1,
             "role": "user",
-            "text": "幫我看一下例程列表為什麼是空的。",
+            "content": "幫我看一下例程列表為什麼是空的。",
             "timestamp": ago(minutes=40),
         },
         {
-            "id": f"{sid}-m2",
+            "id": 2,
             "role": "assistant",
-            "text": "我先讀一下 `/api/cron/jobs` 的回應形狀，再比對 `CronJob` 的解碼。",
-            "display_reasoning": "使用者說例程列表是空的。先確認是網路錯誤還是解碼錯誤：讀後端 router 的回應，再看 Swift 模型的欄位型別。",
+            "content": "我先讀一下 `/api/cron/jobs` 的回應形狀，再比對 `CronJob` 的解碼。",
+            "reasoning": "使用者說例程列表是空的。先確認是網路錯誤還是解碼錯誤：讀後端 router 的回應，再看 Swift 模型的欄位型別。",
             "tool_calls": [
-                {"id": "call-1", "name": "read_file", "arguments": {"path": "hermes_cli/web_routers/cron.py"}},
-                {"id": "call-2", "name": "terminal", "arguments": {"command": "curl -s localhost:49272/api/cron/jobs | head -c 200"}},
+                {"id": "call-1", "call_id": "call-1", "type": "function",
+                 "function": {"name": "read_file",
+                              "arguments": json.dumps({"path": "hermes_cli/web_routers/cron.py"}, ensure_ascii=False)}},
+                {"id": "call-2", "call_id": "call-2", "type": "function",
+                 "function": {"name": "terminal",
+                              "arguments": json.dumps({"command": "curl -s localhost:49272/api/cron/jobs | head -c 200"},
+                                                      ensure_ascii=False)}},
             ],
             "timestamp": ago(minutes=39),
         },
         {
-            "id": f"{sid}-m3",
+            "id": 3,
             "role": "tool",
             "tool_call_id": "call-2",
             "tool_name": "terminal",
-            "text": '{"stdout": "{\\"detail\\":\\"Unauthorized\\"}", "stderr": "", "exit_code": 1, "duration_s": 0.12}',
+            "content": json.dumps({"output": '{"detail":"Unauthorized"}', "exit_code": 1, "error": None},
+                                  ensure_ascii=False),
+            "timestamp": ago(minutes=39),
+        },
+        # A tool row whose call is not in the transcript: it still has to read
+        # as a tool call, not as JSON.
+        {
+            "id": 4,
+            "role": "tool",
+            "tool_call_id": "call-9",
+            "tool_name": "read_file",
+            "content": json.dumps({"path": "docs/notes.md", "content": "# 筆記\n待辦：補上測試"},
+                                  ensure_ascii=False),
             "timestamp": ago(minutes=39),
         },
         {
-            "id": f"{sid}-m4",
+            "id": 5,
             "role": "assistant",
-            "text": (
+            "content": (
                 "找到原因了。閘道器的 `deliver` 是字串、`schedule` 是物件，"
                 "而 `CronJob` 把它們宣告成 `Bool?` 與 `String?`，所以每一筆都在解碼時失敗。\n\n"
                 "```swift\n"
@@ -572,19 +593,48 @@ def transcript_for(sid):
             "timestamp": ago(minutes=38),
         },
         {
-            "id": f"{sid}-m5",
+            "id": 6,
             "role": "user",
-            "text": "好，那設定分頁的 13 個畫面也一起補上。",
+            "content": "好，那設定分頁的 13 個畫面也一起補上。",
             "timestamp": ago(minutes=20),
         },
         {
-            "id": f"{sid}-m6",
+            "id": 7,
             "role": "assistant",
-            "text": "已經分派給設定 worker，目前在讀 `docs/inventory/settings.md`。完成後我會回報建置結果。",
+            "content": "已經分派給設定 worker，目前在讀 `docs/inventory/settings.md`。完成後我會回報建置結果。",
             "timestamp": ago(minutes=19),
         },
     ]
-    return base
+
+
+#: The file the mock's reply delivers with a `MEDIA:` tag.
+REPORT_PDF = "/Users/you/Documents/hermes_ios/report.pdf"
+
+
+def make_pdf(text="Hermes report"):
+    """A one-page PDF, built with a correct cross-reference table."""
+    stream = f"BT /F1 18 Tf 20 100 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"<</Length " + str(len(stream)).encode() + b">>stream\n" + stream + b"\nendstream",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj".encode() + body + b"endobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += f"trailer<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+BINARIES = {REPORT_PDF: make_pdf()}
 
 
 def seed_messages():
@@ -1708,6 +1758,17 @@ def r_fs_list(m, q, body):
 
 def r_fs_read(m, q, body):
     path = q.get("path", [""])[0]
+    blob = BINARIES.get(path)
+    if blob is not None:
+        return 200, {
+            "text": "",
+            "byte_size": len(blob),
+            "language": None,
+            "mime_type": "application/pdf",
+            "path": path,
+            "truncated": False,
+            "binary": True,
+        }
     text = STATE["files"].get(path)
     if text is None:
         return 404, {"detail": "File not found"}
@@ -1725,10 +1786,25 @@ def r_fs_read(m, q, body):
 
 def r_fs_download(m, q, body):
     path = q.get("path", [""])[0]
+    blob = BINARIES.get(path)
+    if blob is not None:
+        return 200, blob, "application/pdf"
     text = STATE["files"].get(path)
     if text is None:
         return 404, {"detail": "File not found"}
     return 200, text.encode("utf-8")
+
+
+def r_fs_read_data_url(m, q, body):
+    path = q.get("path", [""])[0]
+    blob = BINARIES.get(path)
+    mime = "application/pdf"
+    if blob is None:
+        text = STATE["files"].get(path)
+        if text is None:
+            return 404, {"detail": "File not found"}
+        blob, mime = text.encode("utf-8"), "text/plain"
+    return 200, {"dataUrl": f"data:{mime};base64," + base64.b64encode(blob).decode()}
 
 
 def r_git_review_list(m, q, body):
@@ -2027,6 +2103,7 @@ ROUTES = [
     ("GET", r"^/api/fs/list$", r_fs_list),
     ("GET", r"^/api/fs/read-text$", r_fs_read),
     ("GET", r"^/api/fs/download$", r_fs_download),
+    ("GET", r"^/api/fs/read-data-url$", r_fs_read_data_url),
     ("GET", r"^/api/git/review/list$", r_git_review_list),
     ("GET", r"^/api/git/review/diff$", r_git_review_diff),
     ("POST", r"^/api/git/review/stage$", r_git_review_action("stage")),
@@ -2113,7 +2190,8 @@ REPLY = (
     "```swift\n"
     "let job = try HermesCoding.decoder.decode(CronJob.self, from: data)\n"
     "```\n\n"
-    "接下來我會繼續處理其餘畫面。"
+    "接下來我會繼續處理其餘畫面。\n\n"
+    f"MEDIA:{REPORT_PDF}"
 )
 
 
@@ -2192,7 +2270,50 @@ CONTRACT_PARAMS = {
     "approval.respond": {"session_id", "choice", "all", "request_id", "reason"},
     "clarify.respond": {"session_id", "execution_generation", "prompt_id", "answer"},
     "clarify.lock": {"request_id", "question_id", "answer"},
+    "image.attach_bytes": {"session_id", "profile", "content_base64", "data", "filename", "ext"},
+    "image.attach": {"session_id", "profile", "path"},
+    "image.detach": {"session_id", "profile", "path"},
+    "file.attach": {"session_id", "profile", "path", "data_url", "name", "staged_upload"},
 }
+
+#: The extensions the gateway stages an image under; anything else is refused.
+IMAGE_EXTENSIONS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".bmp", ".tiff", ".tif", ".svg", ".ico",
+})
+
+#: Images queued on a live session for its next turn, by runtime id.
+ATTACHED: dict = {}
+#: Files queued on a live session for its next turn, by runtime id.
+ATTACHED_FILES: dict = {}
+
+#: The session's workspace: a file inside it is referenced relatively, so the
+#: `@file:` ref still resolves when the agent runs from somewhere else.
+WORKSPACE = "/Users/you/Documents/hermes_ios"
+
+#: A ref value carrying any of these has to be quoted, or the `@file:` ref does
+#: not round-trip back to the path the user picked.
+REF_NEEDS_QUOTING = re.compile(r"""[\s()\[\]{}<>"'`]""")
+
+
+def attachment_ref_path(path):
+    """The path as the agent sees it: workspace-relative inside the session's
+    workspace, absolute outside it, always with `/` separators."""
+    path = os.path.normpath(path)
+    prefix = WORKSPACE + os.sep
+    if path.startswith(prefix):
+        return path[len(prefix):].replace(os.sep, "/")
+    return path.replace(os.sep, "/")
+
+
+def format_ref_value(value):
+    """Quote a value that would otherwise break the `@file:` ref."""
+    if not value or not REF_NEEDS_QUOTING.search(value):
+        return value
+    for quote in ("`", '"', "'"):
+        if quote not in value:
+            return f"{quote}{value}{quote}"
+    return value
 
 
 class SocketSession:
@@ -2278,7 +2399,7 @@ class SocketSession:
 
     # -- turn ------------------------------------------------------------
 
-    def run_turn(self, session_id, text):
+    def run_turn(self, session_id, text, attached=0, attached_files=0):
         turn_id = f"turn-{uuid.uuid4().hex[:8]}"
         self.turn_cancel.clear()
         try:
@@ -2324,7 +2445,12 @@ class SocketSession:
                 self.complete(session_id, turn_id, text=WHOLE_REPLY_TEXT)
                 return
 
-            words = REPLY.split(" ")
+            reply = REPLY
+            if attached:
+                reply += f"\n\n（已收到 {attached} 張圖片）"
+            if attached_files:
+                reply += f"\n\n（已附加 {attached_files} 個檔案）"
+            words = reply.split(" ")
             for index, word in enumerate(words):
                 if self.turn_cancel.is_set():
                     self.complete(session_id, turn_id, status="interrupted", failure_reason="已中斷")
@@ -2343,7 +2469,7 @@ class SocketSession:
                 return
 
             self.event("session.usage", session_id, {"input_tokens": 1820, "output_tokens": 412, "cost_usd": 0.0113})
-            self.complete(session_id, turn_id, text=REPLY)
+            self.complete(session_id, turn_id, text=reply)
         except (OSError, ValueError):
             pass
 
@@ -2480,7 +2606,7 @@ class SocketSession:
                 "message_count": 0,
                 "messages": [],
                 "info": {"model": "claude-sonnet-4-5", "tools": {}, "skills": {},
-                         "cwd": "/Users/you/Projects/demo", "branch": "main", "lazy": True},
+                         "cwd": "/Users/you/Documents/hermes_ios", "branch": "main", "lazy": True},
             })
         elif method == "session.resume":
             stored = params.get("session_id") or ""
@@ -2501,7 +2627,7 @@ class SocketSession:
                     "messages_omitted": True,
                     "running": False,
                     "status": "idle",
-                    "info": {"model": "claude-sonnet-4-5", "cwd": "/Users/you/Projects/demo", "branch": "main"},
+                    "info": {"model": "claude-sonnet-4-5", "cwd": "/Users/you/Documents/hermes_ios", "branch": "main"},
                 })
         elif method == "prompt.submit":
             stored = self.live_session(request_id, method, params)
@@ -2511,7 +2637,7 @@ class SocketSession:
             with LOCK:
                 if find_session(stored) is None:
                     STATE["sessions"].insert(0, make_session(
-                        stored, text[:40] or "新對話", text[:120], "/Users/you/Projects/demo", "main",
+                        stored, text[:40] or "新對話", text[:120], "/Users/you/Documents/hermes_ios", "main",
                         "claude-sonnet-4-5", "anthropic", iso(NOW), is_active=True))
                     STATE["messages"][stored] = []
                 rows = STATE["messages"].setdefault(stored, [])
@@ -2522,10 +2648,17 @@ class SocketSession:
                     "timestamp": iso(NOW),
                 })
             self.result(request_id, {"status": "streaming"})
+            # The turn claims whatever was queued on the session, the way the
+            # gateway does when a turn starts.
+            with LOCK:
+                attached = len(ATTACHED.pop(params["session_id"], []))
+                attached_files = len(ATTACHED_FILES.pop(params["session_id"], []))
             self.turn_cancel.set()
             if self.turn_thread and self.turn_thread.is_alive():
                 self.turn_thread.join(timeout=1)
-            self.turn_thread = threading.Thread(target=self.run_turn, args=(params["session_id"], text), daemon=True)
+            self.turn_thread = threading.Thread(
+                target=self.run_turn, args=(params["session_id"], text, attached, attached_files),
+                daemon=True)
             self.turn_thread.start()
         elif method == "session.interrupt":
             if self.live_session(request_id, method, params) is None:
@@ -2535,6 +2668,69 @@ class SocketSession:
         elif method == "prompt.cancel":
             self.turn_cancel.set()
             self.result(request_id, {"ok": True})
+        elif method == "image.attach_bytes":
+            if self.live_session(request_id, method, params) is None:
+                return
+            payload = params.get("content_base64") or params.get("data") or ""
+            try:
+                raw = base64.b64decode("".join(payload.split()), validate=True)
+            except Exception:
+                return self.error(request_id, 4017, "data is not valid base64")
+            if not raw:
+                return self.error(request_id, 4017, "image is empty")
+            if len(raw) > 25 * 1024 * 1024:
+                return self.error(request_id, 4018, f"image too large ({len(raw)} bytes; cap is 25 MB)")
+            # The gateway takes the name the client sends before it looks at the
+            # bytes, so a mislabelled photo (a HEIC called `.png`) is staged
+            # under a name the model cannot open. The app has to transcode; the
+            # mock keeps the same rule so a test can see it.
+            ext = os.path.splitext(params.get("filename") or "")[1].lower()
+            if not ext:
+                if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                    ext = ".webp"
+                elif raw[:8] == b"\x89PNG\r\n\x1a\n":
+                    ext = ".png"
+                elif raw[:3] == b"\xff\xd8\xff":
+                    ext = ".jpg"
+                elif raw[:6] in (b"GIF87a", b"GIF89a"):
+                    ext = ".gif"
+                elif raw[:2] == b"BM":
+                    ext = ".bmp"
+                else:
+                    ext = ".png"
+            if ext not in IMAGE_EXTENSIONS:
+                return self.error(request_id, 4016, f"unsupported image extension: {ext}")
+            name = f"upload_{uuid.uuid4().hex}{ext}"
+            path = f"/tmp/hermes-images/{name}"
+            with LOCK:
+                ATTACHED.setdefault(params["session_id"], []).append(path)
+            self.result(request_id, {
+                "attached": True, "path": path, "count": 1, "remainder": "",
+                "text": f"[User attached image: {name}]", "bytes": len(raw),
+            })
+        elif method == "image.detach":
+            if self.live_session(request_id, method, params) is None:
+                return
+            with LOCK:
+                queued = ATTACHED.get(params["session_id"], [])
+                before = len(queued)
+                queued[:] = [path for path in queued if path != params.get("path")]
+                count = len(queued)
+            self.result(request_id, {"detached": count < before, "count": count})
+        elif method == "file.attach":
+            if self.live_session(request_id, method, params) is None:
+                return
+            path = params.get("path")
+            if not path:
+                return self.error(request_id, 4015, "path or data_url required")
+            name = path.rstrip("/").split("/")[-1]
+            ref_path = attachment_ref_path(path)
+            with LOCK:
+                ATTACHED_FILES.setdefault(params["session_id"], []).append(path)
+            self.result(request_id, {
+                "attached": True, "name": name, "path": path, "ref_path": ref_path,
+                "ref_text": f"@file:{format_ref_value(ref_path)}", "uploaded": False,
+            })
         elif method == "session.foreign.list":
             self.result(request_id, {
                 "conversations": [
@@ -2750,9 +2946,10 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 match = pattern.match(path)
                 if match:
-                    status, payload = handler(match, query, body)
+                    result = handler(match, query, body)
+                    status, payload = result[0], result[1]
                     if isinstance(payload, (bytes, bytearray)):
-                        return self.respond(status, payload, "text/plain; charset=utf-8")
+                        return self.respond(status, payload, result[2] if len(result) > 2 else "text/plain; charset=utf-8")
                     if status in (301, 302, 303, 307) and isinstance(payload, dict) and "Location" in payload:
                         return self.redirect(payload["Location"])
                     return self.respond(status, payload)

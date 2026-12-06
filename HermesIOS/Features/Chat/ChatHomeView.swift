@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ChatHomeView: View {
     @Environment(HermesStore.self) private var store
@@ -51,12 +52,29 @@ struct ChatHomeView: View {
                     },
                     onStop: { store.cancelStreaming() },
                     onDictate: {},
+                    onNewSession: { store.startNewSession() },
                     slashEntries: slashEntries,
                     isSlashLoading: isSlashLoading
                 )
             }
             .onChange(of: store.draft) { _, value in
                 loadSlashEntries(for: value)
+            }
+            .task {
+                #if DEBUG
+                // A test cannot drive the system photo picker, so one can hand
+                // the app an image to attach. Debug builds only.
+                if ProcessInfo.processInfo.environment["HERMES_TEST_PENDING_IMAGE"] == "1",
+                   store.pendingImages.isEmpty {
+                    let square = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { context in
+                        UIColor.systemBlue.setFill()
+                        context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+                    }
+                    if let image = ImageDownscale.prepare(square) {
+                        store.addPendingImage(image)
+                    }
+                }
+                #endif
             }
             .navigationTitle(currentTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -118,6 +136,38 @@ struct ChatHomeView: View {
             .onChange(of: store.pendingPrompts) { _, prompts in
                 sync(prompts)
             }
+            .overlay {
+                if router.isSidebarPresented {
+                    ZStack(alignment: .leading) {
+                        Color.black.opacity(0.35)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.easeOut(duration: 0.25)) {
+                                    router.isSidebarPresented = false
+                                }
+                            }
+                        ChatHistoryDrawer()
+                            .transition(.move(edge: .leading))
+                    }
+                }
+            }
+            .simultaneousGesture(
+                // A swipe from the leading edge opens the history, the way the
+                // desktop reveals its sidebar. It runs beside the transcript's
+                // own scrolling, and only a drag that starts at the edge and
+                // goes sideways counts.
+                DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                    .onEnded { value in
+                        guard !router.isSidebarPresented,
+                              value.startLocation.x < 24,
+                              value.translation.width > 60,
+                              abs(value.translation.width) > 2 * abs(value.translation.height)
+                        else { return }
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            router.isSidebarPresented = true
+                        }
+                    }
+            )
         }
     }
 
@@ -194,22 +244,9 @@ struct ChatHomeView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Menu {
-                Button {
-                    store.startNewSession()
-                } label: {
-                    Label("新對話", systemImage: "square.and.pencil")
-                }
-                if store.sessions.isEmpty {
-                    Text("尚無對話")
-                } else {
-                    ForEach(store.sessions.prefix(8)) { session in
-                        Button {
-                            Task { await store.openSession(session) }
-                        } label: {
-                            Text(session.displayTitle)
-                        }
-                    }
+            Button {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    router.isSidebarPresented = true
                 }
             } label: {
                 Image(systemName: "list.bullet")

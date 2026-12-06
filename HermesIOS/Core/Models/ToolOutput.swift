@@ -7,8 +7,9 @@ import Foundation
 ///
 /// - a plain string — the common case;
 /// - an object or an array — a tool that answers with data (`web_extract`
-///   answers with `{results: [...]}`), which used to decode to nothing at all
-///   and left the row blank;
+///   answers with `{results: [...]}`, the terminal with
+///   `{"output": …, "exit_code": 0, "error": null}`), which used to decode to
+///   nothing at all and left the row blank;
 /// - a string wrapped in the agent's `<untrusted_tool_result source="…">`
 ///   envelope, which is framing for the *model*, not for the reader.
 enum ToolOutput {
@@ -64,6 +65,13 @@ enum ToolOutput {
         return text
     }
 
+    /// A stored tool result as the document it is, if it is one.
+    static func json(_ text: String) -> Any? {
+        let payload = untrustedPayload(text) ?? text
+        guard let data = payload.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
     /// The headline of a structured tool result — what the collapsed row shows.
     ///
     /// A `web_extract` answers with a list of pages; the useful line is the
@@ -79,6 +87,16 @@ enum ToolOutput {
             return title
         }
         return nil
+    }
+
+    /// The first line worth showing for a result that has no title of its own.
+    static func firstLine(_ text: String, limit: Int = 160) -> String? {
+        let line = text
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
+            .trimmingCharacters(in: .whitespaces)
+        guard let line, !line.isEmpty else { return nil }
+        return line.count > limit ? String(line.prefix(limit)) + "…" : line
     }
 
     /// The readable text of a tool result that is a document.
@@ -101,15 +119,48 @@ enum ToolOutput {
         }
         guard let object = value as? [String: Any] else { return nil }
 
-        for key in ["content", "text", "stdout", "output", "message", "body", "result"] {
+        for key in ["content", "text", "stdout", "output", "stderr", "output_preview", "message", "body", "result"] {
             if let text = object[key] as? String, !text.isEmpty { return text }
             if let nested = object[key] {
                 if let text = readableText(nested) { return text }
             }
         }
-        for key in ["results", "items", "pages", "files", "lines", "entries"] {
+        for key in ["results", "items", "pages", "files", "lines", "entries", "data", "response", "payload"] {
             if let nested = object[key], let text = readableText(nested) { return text }
         }
         return nil
+    }
+
+    /// Whether a tool's result says it failed.
+    ///
+    /// The wire carries no error flag, so this reads the result itself the way
+    /// the desktop does: an explicit `success: false` / `ok: false` / error
+    /// status, an `error` string, or a non-zero exit code with nothing to
+    /// show. A command that printed output and still exited non-zero — `grep`
+    /// with no match, `diff` with differences — is not a failure.
+    static func isError(_ value: Any?) -> Bool {
+        let object: Any?
+        if let text = value as? String {
+            object = json(text)
+        } else {
+            object = value
+        }
+        guard let fields = object as? [String: Any] else { return false }
+
+        if let success = fields["success"] as? Bool, !success { return true }
+        if let ok = fields["ok"] as? Bool, !ok { return true }
+        if let status = fields["status"] as? String,
+           ["error", "failed", "failure", "fatal", "exception"].contains(status.lowercased()) {
+            return true
+        }
+        if let message = fields["error"] as? String, !message.isEmpty { return true }
+        if let code = (fields["exit_code"] as? NSNumber)?.intValue, code != 0 {
+            let printed = ["output", "stdout", "stderr", "output_preview"].contains { key in
+                if let text = fields[key] as? String { return !text.isEmpty }
+                return false
+            }
+            return !printed
+        }
+        return false
     }
 }

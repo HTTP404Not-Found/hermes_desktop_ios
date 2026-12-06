@@ -69,6 +69,11 @@ final class HermesStore {
     private(set) var pendingPrompts: [HermesGatewaySocket.ServerRequest] = []
     var selectedModelID: String?
     var draft = ""
+    /// Images the user attached to the next message. They stay on the phone
+    /// until the turn is sent.
+    var pendingImages: [PendingImage] = []
+    /// Workspace files the user attached to the next message.
+    var pendingFiles: [String] = []
 
     // Loading
     private(set) var isLoadingSessions = false
@@ -241,6 +246,9 @@ final class HermesStore {
     }
 
     func openSession(_ session: SessionInfo) async {
+        // A turn that is still streaming would lose the rest of its events
+        // when the transcript is replaced, so switching stops listening first.
+        if isStreaming { cancelStreaming() }
         currentSessionID = session.id
         runtimeSessionID = nil
         do {
@@ -263,6 +271,25 @@ final class HermesStore {
         turns = []
         activeToolCalls = []
         pendingReasoning = ""
+    }
+
+    // MARK: - Attachments
+
+    func addPendingImage(_ image: PendingImage) {
+        pendingImages.append(image)
+    }
+
+    func removePendingImage(_ id: UUID) {
+        pendingImages.removeAll { $0.id == id }
+    }
+
+    func addPendingFile(_ path: String) {
+        guard !pendingFiles.contains(path) else { return }
+        pendingFiles.append(path)
+    }
+
+    func removePendingFile(_ path: String) {
+        pendingFiles.removeAll { $0 == path }
     }
 
     func deleteSession(_ session: SessionInfo) async {
@@ -343,10 +370,23 @@ final class HermesStore {
     /// then admitted under the live session's id and streams as events.
     func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isStreaming else { return }
+        let images = pendingImages
+        let files = pendingFiles
+        guard (!trimmed.isEmpty || !images.isEmpty || !files.isEmpty), !isStreaming else { return }
+
+        // An attachment with no words still has to say something: that row is
+        // what titles the conversation.
+        let prompt: String
+        if !trimmed.isEmpty {
+            prompt = trimmed
+        } else if !images.isEmpty {
+            prompt = "這張圖片裡有什麼？"
+        } else {
+            prompt = "這個檔案裡有什麼？"
+        }
 
         var userTurn = HermesTurn(id: UUID().uuidString, role: .user)
-        userTurn.text = trimmed
+        userTurn.text = prompt
         turns.append(userTurn)
 
         let assistant = HermesTurn(id: UUID().uuidString, role: .assistant)
@@ -359,12 +399,12 @@ final class HermesStore {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
-            await self.runTurn(text: trimmed, turnID: assistant.id)
+            await self.runTurn(text: prompt, images: images, files: files, turnID: assistant.id)
             await self.loadSessions()
         }
     }
 
-    private func runTurn(text: String, turnID: String) async {
+    private func runTurn(text: String, images: [PendingImage], files: [String], turnID: String) async {
         let events = await socket.events()
         // Events are applied as they arrive, so a slow admission receipt can
         // never hold the reply back.
@@ -378,14 +418,49 @@ final class HermesStore {
             }
         }
 
+        var runtime = ""
+        // The images that went up, so a failure can take them back.
+        var staged: [String] = []
         do {
-            let runtime = try await attach(storedSessionID: currentSessionID)
+            runtime = try await attach(storedSessionID: currentSessionID)
             runtimeSessionID = runtime
+            // The attachments go up right before the turn: the gateway queues
+            // them on the live session, which is reaped when the socket drops.
+            for image in images {
+                let result = try await socket.call(
+                    "image.attach_bytes",
+                    params: [
+                        "session_id": .string(runtime),
+                        "content_base64": .string(image.jpegData.base64EncodedString()),
+                        "filename": .string(image.filename),
+                    ]
+                )
+                if let path = result.object?["path"]?.string { staged.append(path) }
+            }
+            var prompt = text
+            for path in files {
+                let result = try await socket.call(
+                    "file.attach",
+                    params: ["session_id": .string(runtime), "path": .string(path)]
+                )
+                if let reference = result.object?["ref_text"]?.string, !reference.isEmpty {
+                    prompt += prompt.isEmpty ? reference : " " + reference
+                }
+            }
             _ = try await socket.call(
                 "prompt.submit",
-                params: ["session_id": .string(runtime), "text": .string(text)]
+                params: ["session_id": .string(runtime), "text": .string(prompt)]
             )
         } catch {
+            // An image that went up before the failure is queued on the session
+            // for the next turn; take it back so it does not ride a message the
+            // user did not mean it for.
+            for path in staged {
+                _ = try? await socket.call(
+                    "image.detach",
+                    params: ["session_id": .string(runtime), "path": .string(path)]
+                )
+            }
             // A refused turn streams nothing; without this the bubble spins
             // forever and the reason never reaches the reader.
             if !Task.isCancelled { lastError = Self.describe(error) }
@@ -394,6 +469,9 @@ final class HermesStore {
             finishTurn(turnID: turnID)
             return
         }
+
+        pendingImages.removeAll { images.contains($0) }
+        pendingFiles.removeAll { files.contains($0) }
 
         await withTaskCancellationHandler {
             await consumer.value

@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UIKit
 
 /// The docked composer: the prompt field, attachments, voice, and the model row
 /// the desktop keeps under the card.
@@ -10,13 +12,20 @@ struct Composer: View {
     var onSend: (String) -> Void
     var onStop: () -> Void
     var onDictate: () -> Void
+    /// Starts a new conversation.
+    var onNewSession: () -> Void = {}
     /// The "/" palette's entries, fetched from the gateway.
     var slashEntries: [SlashCommandEntry]?
     var isSlashLoading: Bool = false
 
     @Environment(HermesStore.self) private var store
     @FocusState private var isFocused: Bool
+    // Every picker is presented from here, one layer at a time: a sheet shown
+    // from inside another sheet does not take taps on its rows.
     @State private var showAttachments = false
+    @State private var showFilePicker = false
+    @State private var showTerminalPaste = false
+    @State private var showCamera = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -26,6 +35,9 @@ struct Composer: View {
             if showsSlashPalette {
                 slashPalette
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if !store.pendingImages.isEmpty || !store.pendingFiles.isEmpty {
+                pendingAttachments
             }
             card
             modelRow
@@ -77,8 +89,78 @@ struct Composer: View {
         .shadow(color: .black.opacity(0.22), radius: 18, y: 6)
     }
 
+    /// What the user has attached to the next message.
+    private var pendingAttachments: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.pendingImages) { image in
+                    ZStack(alignment: .topTrailing) {
+                        if let thumbnail = UIImage(data: image.thumbnail) {
+                            Image(uiImage: thumbnail)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous))
+                        }
+                        Button {
+                            store.removePendingImage(image.id)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.white, Color.black.opacity(0.6))
+                                // A 16 pt glyph is not a touch target; the
+                                // corner of the thumbnail is.
+                                .frame(width: 44, height: 44, alignment: .topTrailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除圖片")
+                    }
+                }
+                ForEach(store.pendingFiles, id: \.self) { path in
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc")
+                        Text(MediaTags.name(of: path))
+                            .lineLimit(1)
+                        Button {
+                            store.removePendingFile(path)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除檔案")
+                    }
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textSecondary)
+                    .padding(.leading, 9)
+                    .padding(.trailing, 2)
+                    .padding(.vertical, 2)
+                    .background {
+                        RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                            .fill(Palette.fill8)
+                    }
+                }
+            }
+        }
+    }
+
     private var card: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            // A new page, next to the input — the desktop keeps the same action
+            // at the top of its sidebar.
+            Button(action: onNewSession) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Palette.textTertiary)
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .disabled(isStreaming)
+            .opacity(isStreaming ? Metrics.disabledOpacity : 1)
+            .accessibilityLabel("新增對話")
+
             Button {
                 showAttachments = true
             } label: {
@@ -169,8 +251,32 @@ struct Composer: View {
                 .strokeBorder(isFocused ? accent.opacity(0.55) : Palette.separator, lineWidth: Metrics.hairline)
         }
         .sheet(isPresented: $showAttachments) {
-            AttachmentSheet()
-                .presentationDetents([.medium, .large])
+            AttachmentSheet(
+                // Only if this sheet has not been opened again in the meantime.
+                onFiles: { if !showAttachments { showFilePicker = true } },
+                onTerminal: { if !showAttachments { showTerminalPaste = true } },
+                onCamera: { if !showAttachments { showCamera = true } }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showFilePicker) {
+            WorkspaceFilePicker { path in
+                store.addPendingFile(path)
+            }
+        }
+        .sheet(isPresented: $showTerminalPaste) {
+            TerminalPasteSheet { output in
+                let block = "```\n\(output.trimmingCharacters(in: .newlines))\n```"
+                store.draft = store.draft.isEmpty ? block : store.draft + "\n" + block
+            }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in
+                if let pending = ImageDownscale.prepare(image) {
+                    store.addPendingImage(pending)
+                }
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -217,6 +323,8 @@ struct Composer: View {
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !store.pendingImages.isEmpty
+            || !store.pendingFiles.isEmpty
     }
 
     private func send() {
@@ -228,18 +336,56 @@ struct Composer: View {
 // MARK: - Attachments
 
 struct AttachmentSheet: View {
+    /// What the composer opens once this sheet has closed.
+    var onFiles: () -> Void
+    var onTerminal: () -> Void
+    var onCamera: () -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(HermesStore.self) private var store
+
+    @State private var photoItem: PhotosPickerItem?
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    AttachmentRow(systemImage: "doc.fill", title: "檔案", subtitle: "從伺服器工作區挑選檔案")
-                    AttachmentRow(systemImage: "photo.fill", title: "圖片", subtitle: "從相簿加入圖片")
-                    AttachmentRow(systemImage: "camera.fill", title: "拍照", subtitle: "以相機拍一張")
-                    AttachmentRow(systemImage: "terminal.fill", title: "終端機輸出", subtitle: "貼上終端機的輸出")
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        AttachmentRow(systemImage: "photo.fill", title: "圖片", subtitle: "從相簿加入圖片")
+                    }
+                    if CameraPicker.isAvailable {
+                        Button {
+                            leave { onCamera() }
+                        } label: {
+                            AttachmentRow(systemImage: "camera.fill", title: "拍照", subtitle: "以相機拍一張")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        leave { onFiles() }
+                    } label: {
+                        AttachmentRow(systemImage: "doc.fill", title: "檔案", subtitle: "從伺服器工作區挑選檔案")
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        leave { onTerminal() }
+                    } label: {
+                        AttachmentRow(systemImage: "terminal.fill", title: "終端機輸出", subtitle: "貼上終端機的輸出")
+                    }
+                    .buttonStyle(.plain)
                 } header: {
                     Text("附加內容")
+                } footer: {
+                    Text("圖片與檔案會在送出訊息時一併傳給代理。")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.badgeRed)
+                    }
                 }
             }
             .navigationTitle("附加")
@@ -249,6 +395,33 @@ struct AttachmentSheet: View {
                     Button("關閉") { dismiss() }
                 }
             }
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                let image = await ImageDownscale.prepare(item)
+                add(image)
+            }
+        }
+    }
+
+    private func add(_ image: PendingImage?) {
+        photoItem = nil
+        guard let image else {
+            errorMessage = "這個圖片無法讀取，或檔案太大。"
+            return
+        }
+        errorMessage = nil
+        store.addPendingImage(image)
+        dismiss()
+    }
+
+    /// Close this sheet, then let the composer open the next one.
+    private func leave(_ then: @escaping () -> Void) {
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            then()
         }
     }
 }

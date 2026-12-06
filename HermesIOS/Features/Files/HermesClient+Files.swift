@@ -58,8 +58,12 @@ extension HermesClient {
     }
 
     /// Read a workspace file as text, with its size, language and mime type.
-    func fsReadText(path: String) async throws -> FSReadTextResponse {
-        try await get("/api/fs/read-text", query: [URLQueryItem(name: "path", value: path)])
+    func fsReadText(path: String, sessionID: String? = nil) async throws -> FSReadTextResponse {
+        var query = [URLQueryItem(name: "path", value: path)]
+        if let sessionID, !sessionID.isEmpty {
+            query.append(URLQueryItem(name: "session_id", value: sessionID))
+        }
+        return try await get("/api/fs/read-text", query: query)
     }
 
     /// The gateway's download route answers a HEAD with `Last-Modified` and
@@ -75,16 +79,8 @@ extension HermesClient {
         components?.queryItems = [URLQueryItem(name: "path", value: path)]
         guard let url = components?.url else { throw HermesError.transport("無效的檔案網址") }
 
-        var request = URLRequest(url: url)
+        var request = await Self.authorizedRequest(url: url, apiKey: apiKey)
         request.httpMethod = "HEAD"
-        // The session bearer first, the deployment token second — never both.
-        // The gate reads a presented bearer and stops there, so sending both
-        // makes the deployment token unusable on this route too.
-        if let bearer = await HermesCredential.shared.current(), !bearer.isEmpty {
-            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        } else if let apiKey, !apiKey.isEmpty {
-            request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
-        }
 
         let (_, response) = try await HermesUncachedSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HermesError.transport("無效的回應") }
@@ -107,6 +103,62 @@ extension HermesClient {
         }
 
         return RemoteFileMetadata(byteSize: byteSize, modifiedAt: modifiedAt)
+    }
+
+    /// The bytes of a workspace file, from the gateway's download route.
+    ///
+    /// `sessionID` is the stored session key: with it the gateway resolves the
+    /// path against that session's own working directory, which is what maps a
+    /// sandbox's `/workspace/...` onto the host.
+    func fsDownload(baseURL: URL, apiKey: String?, path: String, sessionID: String?) async throws -> Data {
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent("/api/fs/download"),
+            resolvingAgainstBaseURL: false
+        )
+        var query = [URLQueryItem(name: "path", value: path)]
+        if let sessionID, !sessionID.isEmpty {
+            query.append(URLQueryItem(name: "session_id", value: sessionID))
+        }
+        components?.queryItems = query
+        guard let url = components?.url else { throw HermesError.transport("無效的檔案網址") }
+
+        let request = await Self.authorizedRequest(url: url, apiKey: apiKey)
+        let (data, response) = try await HermesUncachedSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HermesError.transport("無效的回應") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw HermesError.server(status: http.statusCode, body: "")
+        }
+        return data
+    }
+
+    /// The same file as a data URL, for the screens that render it inline.
+    /// The route is capped at 16 MB; a larger file has to go through `fsDownload`.
+    func fsReadDataURL(path: String, sessionID: String?) async throws -> Data {
+        struct Response: Decodable { var dataUrl: String? }
+        var query = [URLQueryItem(name: "path", value: path)]
+        if let sessionID, !sessionID.isEmpty {
+            query.append(URLQueryItem(name: "session_id", value: sessionID))
+        }
+        let response: Response = try await get("/api/fs/read-data-url", query: query)
+        guard let url = response.dataUrl,
+              let comma = url.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(url[url.index(after: comma)...]))
+        else { throw HermesError.decoding("檔案內容不是 data URL") }
+        return data
+    }
+
+    /// A request carrying the one credential the gate reads: the session
+    /// bearer when there is one, the deployment token otherwise — never both.
+    /// The gate reads a presented bearer and stops there, so sending both
+    /// makes the deployment token unusable on these routes too.
+    private static func authorizedRequest(url: URL, apiKey: String?) async -> URLRequest {
+        var request = URLRequest(url: url)
+        if let bearer = await HermesCredential.shared.current(), !bearer.isEmpty {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        } else if let apiKey, !apiKey.isEmpty {
+            request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
+        }
+        return request
     }
 
     /// The changed files of a review scope.

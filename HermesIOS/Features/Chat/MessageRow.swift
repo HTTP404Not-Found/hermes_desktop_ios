@@ -5,6 +5,8 @@ struct MessageRow: View {
     var turn: HermesTurn
     var accent: Color = Primitive.blue
 
+    @Environment(HermesStore.self) private var store
+
     var body: some View {
         switch turn.role {
         case .user:
@@ -19,6 +21,22 @@ struct MessageRow: View {
     }
 
     // MARK: - Roles
+
+    /// The files this answer delivered with `MEDIA:` tags.
+    private var deliverables: [String] {
+        MediaTags.values(in: turn.text)
+    }
+
+    /// The answer without those tags — the cards carry them. While the turn
+    /// streams there is no card yet, so the text stays as it is.
+    private var prose: String {
+        guard !isStreamingTurn, !deliverables.isEmpty else { return turn.text }
+        return MediaTags.stripping(turn.text)
+    }
+
+    private var isStreamingTurn: Bool {
+        store.isStreaming && store.turns.last?.id == turn.id
+    }
 
     private var userTurn: some View {
         HStack {
@@ -56,7 +74,15 @@ struct MessageRow: View {
                         PulseBars(tint: accent)
                     }
                 } else {
-                    MarkdownText(source: turn.text)
+                    MarkdownText(source: prose)
+                }
+
+                // A file the answer delivered, as the desktop's card. A turn
+                // that is still streaming can hold half a path, so it waits.
+                if !isStreamingTurn {
+                    ForEach(deliverables, id: \.self) { path in
+                        FileAttachmentCard(path: path)
+                    }
                 }
 
                 ForEach(turn.toolCalls) { call in
@@ -78,16 +104,23 @@ struct MessageRow: View {
             .padding(.vertical, 4)
     }
 
+    /// A stored tool row whose call is not on the page. It reads as the tool
+    /// call it is, not as the JSON the gateway stored.
     private var toolTurn: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("工具", systemImage: "wrench.and.screwdriver.fill")
-                .font(Typo.micro)
-                .foregroundStyle(Palette.textTertiary)
-            Text(turn.text)
-                .font(Typo.meta)
-                .foregroundStyle(Palette.textSecondary)
+        HStack(alignment: .top, spacing: 10) {
+            InitialsAvatar(name: "Hermes", size: 26, seed: 7)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(turn.toolCalls) { call in
+                    ToolCallCard(call: call, accent: accent)
+                    if let result = turn.toolResults[call.id] {
+                        ToolResultView(result: result)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, 36)
     }
 }
 
@@ -239,16 +272,22 @@ struct ToolResultView: View {
     /// The output as prose where possible.
     ///
     /// A tool that answers with a document — `web_extract` returns a list of
-    /// pages — used to dump the whole JSON into the transcript. The readable
-    /// text is pulled out of it, and the document stays one tap away.
+    /// pages, the terminal a `{"output": …}` envelope — used to dump the whole
+    /// JSON into the transcript. The readable text is pulled out of it, and the
+    /// document stays one tap away.
     private var readableOutput: String {
-        guard !result.output.isEmpty else { return "（無輸出）" }
-        guard let object = try? JSONSerialization.jsonObject(
-            with: Data(result.output.utf8)
-        ) else {
-            return result.output
+        let raw = ToolOutput.untrustedPayload(result.output) ?? result.output
+        guard !raw.isEmpty else { return "（無輸出）" }
+        let text: String
+        if let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) {
+            text = ToolOutput.readableText(object) ?? raw
+        } else {
+            text = raw
         }
-        return ToolOutput.readableText(object) ?? result.output
+        // A tool that dumped a whole directory must not flood the transcript.
+        let limit = 20_000
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "\n…（另有 \(text.count - limit) 個字元未顯示）"
     }
 }
 
