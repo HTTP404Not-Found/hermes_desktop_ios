@@ -17,3 +17,11 @@ xcuserdata/
 .claude/
 .DS_Store
 *.log
+
+# Session scratch: probe dashboards, typecheck caches, failed build probes.
+# Never commit — .hermes-probe-home held a copy of auth.json.
+.tmp/
+.build-dd2/
+.build-check-tool-output
+.hermes-scratch/
+.hermes-probe-home/

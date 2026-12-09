@@ -103,12 +103,45 @@
 
 另外修掉：
 
-- **代理 Section**：可以新增、重新命名、刪除 Section，把代理指派進去，收合時內容真的會隱藏（以前只有箭頭轉向）。Section 存在裝置上。
+- **代理 Section**（能力 → 代理）：可以新增、重新命名、刪除 Section，把代理指派進去，收合時內容真的會隱藏（以前只有箭頭轉向）。Section 存在裝置上。
+  - 註：桌面版的 Items 面板另有「例程／產出物／檔案／連結」四個 section，與這裡的代理群組是兩件事。iOS 的聊天頁目前沒有 Items 面板，若你要的是那一個，那是另一份工作。「Section」一詞的使用者意圖仍未確認：問卷 60 秒逾時後由系統自動選取「代理頁的 Section」，**不是使用者的回答**。
+  - **資料遺失修正（2026-12-09 另修）**：第一次讀代理清單失敗時（網路抖動、閘道器還在啟動），`prune` 會把空陣列當成「閘道器沒有代理」，將所有 Section 裡的代理清空並寫回裝置——之前建好的 Section 從此看起來是空的。現在加了 `profilesLoaded` 旗標：profiles 請求成功過才 prune（成功但真的是空陣列時照常清空——代理真的刪光時清空是正確行為）。此修正未經使用者確認為第 4 項。
 - **核准與澄清**：核准回覆改用閘道器合約的 `request_id`；澄清的每個答案會鎖定，最後一鎖才放行回合。假閘道器現在照真實閘道器的規矩處理，測試也確認回答後回合真的繼續。
 - **回應解析**：`[String: Any]` 也會被當成 `[Any]`，導致每個 RPC 回應都被讀成陣列、所有讀 `.object` 的地方都拿不到資料；已修正。
 - **RPC 競態**：socket 的呼叫是「先送出、再註冊等待者」，快回應會被丟棄、等待者永遠不完成；已改成先註冊再送出。
 
 新增 `scripts/probe-turn.py`：對真實閘道器送一輪對話，印出兩個 session id、`prompt.submit` 接受與拒絕的參數、以及事件順序。假閘道器也改成同一套規矩（帶錯 id 回 4001、多餘參數回 4000）。
+
+### 這一版的驗證狀態（請留意）
+
+- **已實測**：工具輸出的剝殼與序列化，直接拿**出貨的那個** `HermesIOS/Core/Models/ToolOutput.swift` 一起編譯，以真實回應的形狀（`<untrusted_tool_result source="web_extract">` 加 `results[]`）驗證，12 項檢查全數通過（`scripts/check-tool-output/main.swift`，不需要模擬器）。
+- **已通過型別檢查**：147 個 Swift 檔案全部通過 `swiftc` 語法與型別檢查（含 2026-12-09 的 `profilesLoaded` 修改；錯誤僅為已知的 @State／@Observable 巨集展開環境失敗，修改的檔案零錯誤）。
+- **回合協定已對真實後端驗證**（2026-12-09）：`scripts/probe-turn.py` 對自行啟動的 `hermes dashboard`（v0.23.6 真實程式碼、真實模型憑證）成功跑完，證實 App 依賴的合約——`session.create` 回傳執行期 `session_id` 與 `stored_session_id`；`prompt.submit` 帶 `submission_id` 被 4000 拒絕、不帶且用執行期 id 時回合真的執行；`message.delta` 逐字串流、`message.complete` 帶全文；`session.resume`（stored key）與 `session.interrupt`（執行期 id）行為如預期。**兩點限制**：(1) 被打的 dashboard 是自行啟動、`HERMES_HOME` 為工作區設定複本，**不是 App 實連的閘道器**（`hermes.hwyuan.uk`；iOS 版實連哪一個未確認），所以「通過 hermes 測試」目前只能說「在真實 hermes 後端上完成協定驗證」；(2) 該回合沒有工具呼叫，工具事件未在此端對端驗證（解析邏輯由上面 12 項檢查覆蓋）。
+- **代理 Section 尚未有畫面證據**：新增 Section、指派與收合的程式碼已就位，但還沒有截圖或測試（模擬器不可用，見「環境」一節）。另修了一個資料遺失風險（見上），未經使用者確認是否為第 4 項。
+
+## 環境（打包前必讀）
+
+本機的 Xcode 工具鏈目前無法使用，**這一版尚未建置、尚未跑 UI 測試、尚未打包上傳**：
+
+- `xcodebuild` 被 macOS 的 TCC 限制擋住，連寫入 `~/Library/Developer/Xcode/DerivedData/` 都會被拒（該路徑手動寫入正常，但 Xcode 自己的行程被拒）。
+- iOS 模擬器 runtime 不存在（`~/Library/Developer/CoreSimulator/Profiles/Runtimes/` 已空），`CoreSimulator` 的 launchd job 未註冊。
+- `/var/folders/.../T/` 帶著 `com.apple.rootless`（SIP）標記，該目錄內的 `rename` 全部被核心拒絕，`xcrun` 與 `uv` 都因此無法更新快取。
+
+2026-12-09 複驗（機器自 12 月 2 日後**沒有重開機過**）：
+
+- `xcodebuild` 換成專案內 `-derivedDataPath` 照樣「Operation not permitted」，建置仍不可行。
+- 這個執行環境裡 `rename()` 在**專案工作區以外**全部回 EPERM（`~/.hermes`、`~`、`/Users/wai/tmp` 都實測過），只有工作區內正常。連帶後果：hermes 的 active-session 租約（`~/.hermes/runtime/active_sessions.json`）自 11 月 13 日起就寫不入——**在真實 home 上跑任何回合都會被 4090「could not safely reserve this session」拒絕**（租約寫入失敗時 fail-closed）。回合 probe 因此必須用工作區內的 `HERMES_HOME` 複本才能跑通。
+- 訊號同樣受限：shell 樹外的行程 kill 不掉。本機因此還留著兩個只有 loopback 的 dashboard（port 8898、8899）在跑，重開機才會消失；要立刻關就在自己的 Terminal 執行 `kill 15623 16635`。
+- 這些限制**可能來自 agent 工作階段的執行環境而非機器本身**：若在你自己的 Terminal 裡 `mv ~/.hermes/... ` 與 `xcodebuild` 都正常，代表機器沒壞、只有 agent 環境受限——換到使用者 Terminal 跑 `finish-release.sh` 即可，不必重開機。
+
+**重開機後**（或確認在一般 Terminal 可建置時）依序執行：
+
+```bash
+xcodebuild -downloadPlatform iOS          # 補回模擬器 runtime
+sh scripts/finish-release.sh              # 建置 → 測試 → 打包 → 發佈
+```
+
+`scripts/finish-release.sh` 會先檢查環境（`xcodebuild` 可用、模擬器存在），有問題就直接說明，而不是做到一半才失敗。
 
 ## 上一次重新上傳修掉
 

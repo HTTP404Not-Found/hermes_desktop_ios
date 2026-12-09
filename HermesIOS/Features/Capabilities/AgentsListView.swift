@@ -26,11 +26,15 @@ struct AgentsListView: View {
             .searchable(text: $query, prompt: "搜尋代理")
             .refreshable {
                 await store.load(settings: settings)
-                sections.prune(against: store.profiles)
+                // A load that failed keeps the previous list, which is still
+                // empty before the first success; pruning against it would
+                // erase every agent the user filed. Only a successful read —
+                // an empty one included — may prune.
+                if store.profilesLoaded { sections.prune(against: store.profiles) }
             }
             .task {
                 await store.load(settings: settings)
-                sections.prune(against: store.profiles)
+                if store.profilesLoaded { sections.prune(against: store.profiles) }
             }
             .toolbar { toolbarContent }
             .sheet(isPresented: $isCreating) {

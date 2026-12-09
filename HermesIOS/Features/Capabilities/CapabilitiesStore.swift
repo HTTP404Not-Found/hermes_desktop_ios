@@ -16,6 +16,16 @@ final class CapabilitiesStore {
     private(set) var mcpServers: [McpServerSummary] = []
     private(set) var profiles: [ProfileInfo] = []
 
+    /// True once `client.profiles()` has answered successfully at least once.
+    ///
+    /// A failed load keeps the previous list, which is still empty before the
+    /// first success: the Section store must not prune against that empty
+    /// list, or one hiccup on the first load would erase every agent the
+    /// user had filed. Deleting the last agent for real is a success with an
+    /// empty list, which still sets this flag — emptying the sections there
+    /// is the correct outcome.
+    private(set) var profilesLoaded = false
+
     private(set) var isLoading = false
     private(set) var errorMessage: String?
 
@@ -57,7 +67,9 @@ final class CapabilitiesStore {
         case .failure(let error): problems.append("MCP 伺服器：\(Self.describe(error))")
         }
         switch profiles {
-        case .success(let value): self.profiles = value
+        case .success(let value):
+            self.profiles = value
+            profilesLoaded = true
         case .failure(let error): problems.append("代理：\(Self.describe(error))")
         }
 
@@ -68,6 +80,7 @@ final class CapabilitiesStore {
     func reloadProfiles() async {
         do {
             profiles = try await client.profiles()
+            profilesLoaded = true
         } catch {
             errorMessage = Self.describe(error)
         }
