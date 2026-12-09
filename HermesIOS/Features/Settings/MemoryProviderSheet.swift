@@ -14,6 +14,8 @@ struct MemoryProviderSheet: View {
 
     @State private var drafts: [String: String] = [:]
     @State private var didLoad = false
+    /// The OAuth connect, when the provider offers one.
+    @State private var oauth = MemoryProviderOAuthState()
 
     var body: some View {
         NavigationStack {
@@ -43,6 +45,46 @@ struct MemoryProviderSheet: View {
                     )
                 }
 
+                // A provider that authorises through OAuth instead of a key
+                // gets a connect button, the way the desktop's memory connect
+                // sheet does (apps/desktop/src/app/settings/memory/connect.tsx).
+                // A provider without that flow answers 404 and the whole
+                // block stays hidden.
+                if oauth.isCapable {
+                Section {
+                    if let status = oauth.status {
+                        HStack {
+                            Text("OAuth 連線")
+                            Spacer()
+                            Text(oauth.label(for: status))
+                                .foregroundStyle(Palette.textTertiary)
+                        }
+                        .font(Typo.body)
+                    }
+                    Button {
+                        Task { await oauth.connect(provider) }
+                    } label: {
+                        HStack {
+                            Text(oauth.isPending ? "連線中…" : "用 OAuth 連線")
+                            Spacer()
+                            if oauth.isPending {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(oauth.isPending)
+                    if let detail = oauth.detail {
+                        Text(detail)
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                } header: {
+                    Text("授權")
+                        .font(Typo.caption)
+                        .foregroundStyle(Palette.textTertiary)
+                }
+                }
+
                 if let errorMessage = memory.errorMessage {
                     Section {
                         InlineBanner(kind: .error, title: "發生錯誤", message: errorMessage)
@@ -70,6 +112,9 @@ struct MemoryProviderSheet: View {
                 guard !didLoad else { return }
                 didLoad = true
                 await memory.loadProviderConfig(provider)
+                // Whether this provider has an OAuth flow at all decides if
+                // the connect block shows.
+                await oauth.load(provider: provider, settings: settings)
             }
         }
     }

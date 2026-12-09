@@ -27,6 +27,7 @@ It talks to your own gateway. Point it at a Hermes server you already run — a 
 <tr><td><b>Approvals and clarifications</b></td><td>When the agent needs permission or an answer, a sheet blocks the turn until you choose — once, always, deny with a reason, or answer its questions.</td></tr>
 <tr><td><b>Sign in, don't paste tokens</b></td><td>A gateway exposed on the network uses RFC 8252 native PKCE: the system browser opens its login page, the code comes back to a temporary loopback listener, and tokens land in the Keychain.</td></tr>
 <tr><td><b>The workspace, on a phone</b></td><td>Project tree, file previews, a change review with staging and discards, the shell transcript the agent produced, and a library of what recent sessions made.</td></tr>
+<tr><td><b>Subagents, the way the desktop shows them</b></td><td>A shelf above the composer counts the runs a turn spawned and lists them: the task, what it is doing now, its state, and a timer that keeps counting. Open a run to steer it, stop it, or read its own transcript.</td></tr>
 <tr><td><b>Everything else</b></td><td>Skills, toolsets, MCP servers, agents (which you can file under your own sections), connectors, plugins, the skills market, routines with schedules and runs, messaging platforms, webhooks, inbox, memory graph, and a command center.</td></tr>
 <tr><td><b>Settings that match the desktop</b></td><td>Connection, providers, appearance, models with fallbacks, voice, memory, delegation, plugins, billing, advanced, diagnostics, about.</td></tr>
 </table>

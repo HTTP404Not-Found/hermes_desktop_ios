@@ -49,6 +49,10 @@ actor HermesGatewaySocket {
     private var listeners: [UUID: AsyncStream<HermesStreamEvent>.Continuation] = [:]
     private var requestListeners: [UUID: AsyncStream<ServerRequest>.Continuation] = [:]
     private var settlementListeners: [UUID: AsyncStream<String>.Continuation] = [:]
+    /// The subagent frames arrive on their own channel: the turn's event enum
+    /// belongs to the store's owner, and a subagent frame must not be
+    /// mistaken for a turn frame.
+    private var subagentListeners: [UUID: AsyncStream<HermesSubagentEvent>.Continuation] = [:]
     private var heartbeatTask: Task<Void, Never>?
     private var isCanonical = false
     private var capabilities: HermesValue = .null
@@ -132,6 +136,8 @@ actor HermesGatewaySocket {
         requestListeners.removeAll()
         for continuation in settlementListeners.values { continuation.finish() }
         settlementListeners.removeAll()
+        for continuation in subagentListeners.values { continuation.finish() }
+        subagentListeners.removeAll()
     }
 
     func cancel() {
@@ -345,6 +351,26 @@ actor HermesGatewaySocket {
             return
         }
 
+        // A subagent frame is not a turn frame. It is routed to its own
+        // channel before the turn mapping runs, so it is never dropped by
+        // the mapper's unknown-type branch.
+        if let subagentType = HermesSubagentEventType(rawValue: type) {
+            // A frame without a session has no roster to land in, so it goes
+            // nowhere — the desktop drops it at the same point
+            // (apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/tools.ts:254).
+            let sid = sessionID.isEmpty ? Self.text(payload["session_id"]) : sessionID
+            guard !sid.isEmpty else { return }
+            let frame = HermesSubagentEvent(
+                type: subagentType,
+                sessionID: sid,
+                payload: payload.mapValues(Self.toValue)
+            )
+            for continuation in subagentListeners.values {
+                continuation.yield(frame)
+            }
+            return
+        }
+
         let event = Self.mapEvent(type: type, payload: payload, sessionID: sessionID, generation: generation)
         guard let event else { return }
         for continuation in listeners.values {
@@ -404,6 +430,37 @@ actor HermesGatewaySocket {
         try? await send(payload)
     }
 
+    /// The gateway's roster of subagent runs for a session.
+    ///
+    /// The desktop polls this every five seconds as a safety net under the
+    /// live events (apps/desktop/src/app/chat/composer/status-stack/use-subagent-snapshot.ts:59-72).
+    func subagentList(sessionID: String) async throws -> HermesSubagentSnapshot {
+        let result = try await call("subagent.list", params: ["session_id": .string(sessionID)])
+        let fields = result.object ?? [:]
+        return HermesSubagentSnapshot(
+            subagents: fields["subagents"]?.array?.compactMap(HermesSubagent.object) ?? [],
+            delegations: fields["delegations"]?.array?.compactMap(HermesSubagent.object) ?? []
+        )
+    }
+
+    /// The branches the conversation's runs worked in.
+    ///
+    /// The desktop polls `session.worktrees` every ten seconds and shows the
+    /// branch beside a run that has one
+    /// (apps/desktop/src/app/chat/composer/status-stack/use-session-worktrees.ts).
+    func sessionWorktrees(sessionID: String) async throws -> [String: String] {
+        let result = try await call("session.worktrees", params: ["session_id": .string(sessionID)])
+        let rows = result.object?["worktrees"]?.array ?? []
+        var branches: [String: String] = [:]
+        for row in rows {
+            guard let fields = row.object else { continue }
+            guard let branch = fields["branch"]?.string, !branch.isEmpty else { continue }
+            guard let subagentID = fields["subagent_id"]?.string, !subagentID.isEmpty else { continue }
+            branches[subagentID] = branch
+        }
+        return branches
+    }
+
     // MARK: Heartbeat
 
     private func startHeartbeat() {
@@ -431,6 +488,8 @@ actor HermesGatewaySocket {
         listeners.removeAll()
         for continuation in requestListeners.values { continuation.finish() }
         requestListeners.removeAll()
+        for continuation in subagentListeners.values { continuation.finish() }
+        subagentListeners.removeAll()
     }
 
     // MARK: Streams
@@ -470,6 +529,26 @@ actor HermesGatewaySocket {
 
     private func removeSettlementListener(_ id: UUID) {
         settlementListeners.removeValue(forKey: id)
+    }
+
+    /// The subagent frames of every session the socket carries.
+    ///
+    /// One stream is enough for the whole app: the frames carry the session
+    /// they belong to, so the store can keep a roster per session. Subagent
+    /// runs outlive the turn that spawned them, so this is subscribed once
+    /// and not per turn.
+    func subagentEvents() -> AsyncStream<HermesSubagentEvent> {
+        AsyncStream { continuation in
+            let id = UUID()
+            subagentListeners[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeSubagentListener(id) }
+            }
+        }
+    }
+
+    private func removeSubagentListener(_ id: UUID) {
+        subagentListeners.removeValue(forKey: id)
     }
 
     private func removeListener(_ id: UUID) {

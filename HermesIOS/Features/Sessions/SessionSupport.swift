@@ -55,54 +55,103 @@ enum SessionStatus: String, CaseIterable, Identifiable {
 
 // MARK: - Dates
 
-/// The date dividers the desktop buckets its sidebar rows under.
-enum SessionDateBucket: String, CaseIterable, Identifiable {
+/// The calendar ranges the desktop divides its session list into.
+///
+/// Ported from the desktop's `lib/time.ts` (`SessionBucketKind`). The order
+/// is the order the desktop's dividers appear in: today → yesterday → this
+/// week → last week → this month → a month of this year → a month of an
+/// earlier year.
+enum SessionDateBucket: String, CaseIterable, Hashable, Identifiable {
     case today
     case yesterday
     case thisWeek
-    case earlier
+    case lastWeek
+    case thisMonth
+    case month
+    case monthYear
 
     var id: String { rawValue }
 
-    var title: String {
+    /// The desktop's fixed labels (its zh-Hant i18n strings). The two month
+    /// buckets carry no fixed label — they are formatted out of the bucket's
+    /// own date (see `SessionBucket.title`).
+    var fixedLabel: String? {
         switch self {
-        case .today: return "今天"
+        case .today: return "今天稍早"
         case .yesterday: return "昨天"
         case .thisWeek: return "本週"
-        case .earlier: return "更早"
+        case .lastWeek: return "上週"
+        case .thisMonth: return "本月"
+        case .month: return nil
+        case .monthYear: return nil
+        }
+    }
+
+    /// Where this bucket sits in the list, oldest groups last.
+    var order: Int {
+        switch self {
+        case .today: return 0
+        case .yesterday: return 1
+        case .thisWeek: return 2
+        case .lastWeek: return 3
+        case .thisMonth: return 4
+        case .month: return 5
+        case .monthYear: return 6
+        }
+    }
+}
+
+/// One dated group of sessions — the port of the desktop's `SessionBucket`.
+///
+/// `kind` says which range the group covers, `key` identifies it (a month's
+/// key carries its year and its zero-based month, so two months never
+/// collide) and `at` is the nominal day start the bucket was computed from,
+/// which is what the month labels are formatted out of.
+struct SessionBucket: Identifiable, Hashable {
+    let kind: SessionDateBucket
+    let key: String
+    let at: Date
+    /// The newest run of conversations, which the desktop leaves untitled.
+    ///
+    /// The head is the handful of conversations that follow one another so
+    /// closely that a title between them would only say "today" again
+    /// (apps/desktop/src/lib/session-date-groups.ts, `headRunCutoffMs`).
+    var isHead: Bool = false
+
+    var id: String { key }
+
+    /// The divider label, in the desktop's words.
+    var title: String {
+        switch kind {
+        case .month: return SessionBuckets.monthLabel(at: at)
+        case .monthYear: return SessionBuckets.monthYearLabel(at: at)
+        default: return kind.fixedLabel ?? ""
         }
     }
 }
 
 enum SessionClock {
-    static func bucket(for date: Date?, now: Date = Date()) -> SessionDateBucket {
-        guard let date else { return .earlier }
-        let calendar = Calendar.current
-        let days = calendar.dateComponents(
-            [.day],
-            from: calendar.startOfDay(for: now),
-            to: calendar.startOfDay(for: date)
-        ).day ?? 0
-        switch days {
-        case ...0: return .today
-        case 1: return .yesterday
-        case 2..<7: return .thisWeek
-        default: return .earlier
-        }
+    /// The calendar bucket a session belongs to.
+    ///
+    /// A session with no timestamp at all lands on the epoch, the same
+    /// fallback the desktop uses (`last_active || started_at || 0`), so it
+    /// ends up in the oldest group rather than in a group of its own.
+    static func bucket(for date: Date?, now: Date = Date()) -> SessionBucket {
+        let raw = SessionBuckets.bucket(for: date ?? Date(timeIntervalSince1970: 0), now: now)
+        return SessionBucket(
+            kind: SessionDateBucket(rawValue: raw.kind) ?? .monthYear,
+            key: raw.key,
+            at: raw.at
+        )
     }
 
     /// The desktop's "2h" / "Yesterday", in the phone's words.
+    ///
+    /// The age reads on its own now: the coarsest sensible unit, so an old
+    /// conversation says "400 天" instead of "9600 小時".
     static func age(for date: Date?, now: Date = Date()) -> String {
         guard let date else { return "" }
-        let seconds = now.timeIntervalSince(date)
-        if seconds < 60 { return "剛剛" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) 分鐘" }
-        switch bucket(for: date, now: now) {
-        case .today: return "\(Int(seconds / 3600)) 小時"
-        case .yesterday: return "昨天"
-        case .thisWeek: return "\(Int(seconds / 86400)) 天"
-        case .earlier: return dayLabel(date)
-        }
+        return SessionBuckets.formatAgo(from: date, now: now)
     }
 
     static func dayLabel(_ date: Date) -> String {
@@ -168,6 +217,80 @@ enum SessionListFilter: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Ordering
+
+/// How the conversation list is ranked.
+///
+/// The desktop's sidebar ranks the rows it shows
+/// (apps/desktop/src/app/chat/sidebar/filter-menu.tsx, `$sidebarOrdering`),
+/// and the ranking lives above any one view, so it never changes what the
+/// gateway sends — which matters here, because the same list is shared
+/// with the chat drawer and the session picker.
+enum SessionOrdering: String, CaseIterable, Identifiable {
+    case updated
+    case created
+    case status
+    case tokens
+    case cost
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .updated: return "最近活動"
+        case .created: return "建立時間"
+        case .status: return "執行狀態"
+        case .tokens: return "詞元數"
+        case .cost: return "花費"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .updated: return "clock"
+        case .created: return "plus"
+        case .status: return "pulse"
+        case .tokens: return "number"
+        case .cost: return "creditcard"
+        }
+    }
+
+    /// The rows in this order.
+    ///
+    /// "最近活動" is the order the rows already arrive in, so it does not
+    /// re-rank them — the same as the desktop, where recency needs no rank.
+    func apply(_ items: [SessionListItem]) -> [SessionListItem] {
+        switch self {
+        case .updated:
+            return items
+        case .created:
+            return items.sorted {
+                ($0.session.startedAt ?? .distantPast) > ($1.session.startedAt ?? .distantPast)
+            }
+        case .status:
+            return items.sorted { $0.status.rank < $1.status.rank }
+        case .tokens:
+            return items.sorted { $0.session.totalTokens > $1.session.totalTokens }
+        case .cost:
+            return items.sorted { $0.session.cost > $1.session.cost }
+        }
+    }
+}
+
+extension SessionStatus {
+    /// How loud the status is — the order the desktop ranks by
+    /// (apps/desktop/src/store/session-dot-state.ts, `STATUS_RANK`): the
+    /// loudest first.
+    var rank: Int {
+        switch self {
+        case .attention: return 0
+        case .busy: return 1
+        case .error: return 2
+        case .idle: return 3
+        }
+    }
+}
+
 // MARK: - Row model
 
 /// One line of the session list, whether it came from the loaded session page
@@ -221,10 +344,187 @@ extension SessionListItem {
 
 /// A date divider and the rows under it.
 struct SessionGroup: Identifiable {
-    let bucket: SessionDateBucket
+    let bucket: SessionBucket
     let items: [SessionListItem]
 
-    var id: String { bucket.rawValue }
+    /// The bucket's key, not its kind: two months of different years share a
+    /// kind but never a key.
+    var id: String { bucket.key }
+}
+
+/// Puts the sessions under the desktop's calendar buckets.
+///
+/// The desktop interleaves its dividers with the rows while walking a
+/// recency-ordered list; the phone collects the same buckets into groups
+/// instead, so the order comes from the bucket itself.
+enum SessionGrouping {
+    static func groups(from items: [SessionListItem], now: Date = Date()) -> [SessionGroup] {
+        var buckets: [String: SessionBucket] = [:]
+        var rows: [String: [SessionListItem]] = [:]
+
+        // The newest run of conversations carries no title: the desktop
+        // leaves the most recent handful untitled
+        // (apps/desktop/src/lib/session-date-groups.ts, `headRunCutoffMs`).
+        let cutoff = SessionBuckets.headRunCutoff(
+            times: items.compactMap(\.date),
+            now: now
+        )
+        var head: [SessionListItem] = []
+
+        for item in items {
+            if let date = item.date, date >= cutoff {
+                head.append(item)
+                continue
+            }
+            let bucket = SessionClock.bucket(for: item.date, now: now)
+            buckets[bucket.key] = bucket
+            rows[bucket.key, default: []].append(item)
+        }
+
+        var groups: [SessionGroup] = []
+        if !head.isEmpty {
+            // The head keeps the bucket of its newest conversation, but no
+            // title: the desktop draws no divider above it.
+            let newest = head.compactMap(\.date).max() ?? now
+            var headBucket = SessionClock.bucket(for: newest, now: now)
+            headBucket = SessionBucket(kind: headBucket.kind, key: "__recent__", at: headBucket.at, isHead: true)
+            groups.append(SessionGroup(bucket: headBucket, items: head))
+        }
+
+        groups += buckets.values
+            .compactMap { bucket in
+                guard let items = rows[bucket.key], !items.isEmpty else { return nil }
+                return SessionGroup(bucket: bucket, items: items)
+            }
+            .sorted { lhs, rhs in
+                if lhs.bucket.kind.order != rhs.bucket.kind.order {
+                    return lhs.bucket.kind.order < rhs.bucket.kind.order
+                }
+                // Same kind: the newer range first, so months read backwards
+                // through the year.
+                return newestDate(in: lhs.items) > newestDate(in: rhs.items)
+            }
+
+        // The first rendered group never carries a title: a divider only ever
+        // separates two groups, so whatever comes first has no caption above
+        // it (apps/desktop/src/lib/session-date-groups.ts, "never label the very
+        // first rendered row"). When the untitled head exists it is that
+        // group; when the head dissolved, the newest calendar group takes its
+        // place.
+        if let first = groups.first {
+            let bucket = first.bucket
+            groups[0] = SessionGroup(
+                bucket: SessionBucket(kind: bucket.kind, key: bucket.key, at: bucket.at, isHead: true),
+                items: first.items
+            )
+        }
+
+        return groups
+    }
+
+    private static func newestDate(in items: [SessionListItem]) -> Date {
+        items.compactMap(\.date).max() ?? .distantPast
+    }
+}
+
+/// Which groups the reader has folded away.
+///
+/// The desktop keeps this in its sidebar store; the phone keeps it in
+/// `UserDefaults`, one key per group under a `list-group:` prefix, so a
+/// group folded away stays folded away after a relaunch.
+@Observable
+final class SessionGroupCollapse {
+    /// The store both screens share, so folding a group away in the chat
+    /// drawer folds it away in the session list too.
+    static let shared = SessionGroupCollapse()
+
+    private static let prefix = "list-group:"
+    private let defaults: UserDefaults
+    private(set) var collapsed: Set<String>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        collapsed = Set(
+            defaults.dictionaryRepresentation().keys.compactMap { key in
+                guard key.hasPrefix(Self.prefix), defaults.bool(forKey: key) else { return nil }
+                return String(key.dropFirst(Self.prefix.count))
+            }
+        )
+    }
+
+    func isCollapsed(_ key: String) -> Bool {
+        collapsed.contains(key)
+    }
+
+    /// Fold every group away at once.
+    ///
+    /// The desktop offers this in its filter menu
+    /// (apps/desktop/src/app/chat/sidebar/filter-menu.tsx). The phone needs it
+    /// for the untitled head, which has no header of its own to tap.
+    func collapseAll(_ keys: [String]) {
+        for key in keys {
+            collapsed.insert(key)
+            defaults.set(true, forKey: Self.prefix + key)
+        }
+    }
+
+    /// Open every group at once.
+    func expandAll(_ keys: [String]) {
+        for key in keys {
+            collapsed.remove(key)
+            defaults.set(false, forKey: Self.prefix + key)
+        }
+    }
+
+    func toggle(_ key: String) {
+        if collapsed.contains(key) {
+            collapsed.remove(key)
+            defaults.set(false, forKey: Self.prefix + key)
+        } else {
+            collapsed.insert(key)
+            defaults.set(true, forKey: Self.prefix + key)
+        }
+    }
+}
+
+// MARK: - Group header
+
+/// The desktop's date divider: a caption, a caret and a hairline that fills
+/// the rest of the row.
+///
+/// The desktop only reveals the caret on hover; a phone has no hover, so the
+/// caret is always there — otherwise nothing would say the row can be folded.
+struct SessionGroupHeader: View {
+    let label: String
+    let isExpanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: Metrics.space2) {
+                Text(label)
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textQuaternary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Palette.textTertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+
+                Rectangle()
+                    .fill(Palette.separator)
+                    .frame(height: Metrics.hairline)
+                    .frame(maxWidth: .infinity)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityHint(isExpanded ? "點一下收合" : "點一下展開")
+    }
 }
 
 // MARK: - Row view
@@ -235,6 +535,9 @@ struct SessionRowView: View {
     let item: SessionListItem
     var accent: Color = Primitive.blue
     var showsCheck: Bool = false
+    /// The pull request this conversation opened, when it was recovered
+    /// from the transcript.
+    var pullRequest: SessionPullRequest? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -303,6 +606,16 @@ struct SessionRowView: View {
                                     .lineLimit(1)
                             }
                             .foregroundStyle(Palette.textTertiary)
+                        }
+                        if let pullRequest {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.triangle.pull")
+                                    .font(.system(size: 9))
+                                Text(pullRequest.number.map { "#\($0)" } ?? "PR")
+                                    .font(Typo.monoSmall)
+                            }
+                            .foregroundStyle(Palette.textTertiary)
+                            .accessibilityLabel("已開啟 pull request")
                         }
                     }
                 }

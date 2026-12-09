@@ -560,11 +560,14 @@ struct SessionImportView: View {
     }
 
     private static func groupLabel(for date: Date?) -> String {
-        switch SessionClock.bucket(for: date) {
+        guard let date else { return "更早" }
+        // The import screen groups the recent days by name and everything
+        // older by its exact day, the way it always has.
+        switch SessionClock.bucket(for: date).kind {
         case .today: return "今天"
         case .yesterday: return "昨天"
         case .thisWeek: return "本週"
-        case .earlier: return date.map { SessionClock.dayLabel($0) } ?? "更早"
+        case .lastWeek, .thisMonth, .month, .monthYear: return SessionClock.dayLabel(date)
         }
     }
 }

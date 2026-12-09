@@ -100,6 +100,16 @@ struct CatalogEntry: Identifiable, Hashable {
     var isInstallable: Bool {
         kind == .plugins || installIdentifier != nil
     }
+
+    /// The identifier the hub answers for this entry.
+    ///
+    /// A skill installs from the hub under its own identifier, so the hub's
+    /// preview and scan read the same one. A plugin never comes from the
+    /// hub, so it has none.
+    var hubIdentifier: String? {
+        guard kind == .skills else { return nil }
+        return installIdentifier
+    }
 }
 
 // MARK: - Facets & sort
@@ -290,3 +300,338 @@ enum CatalogParser {
         return url.absoluteString
     }
 }
+
+// MARK: - Browse mode
+
+/// Whether this gateway serves the skill hub.
+///
+/// The hub endpoints are newer than the gateway that answers them, so an old
+/// deployment answers 404 — or the dashboard's HTML, which is not JSON at
+/// all. The hub stays hidden in that case rather than breaking the screen.
+enum HubSupport: Equatable {
+    /// Not asked yet.
+    case unknown
+    /// The gateway answered.
+    case available
+    /// The gateway does not know these routes.
+    case unsupported
+}
+
+/// Which face of the market the phone is browsing.
+enum CatalogBrowseMode: String, CaseIterable, Identifiable {
+    /// The published snapshot every install comes from.
+    case catalogue
+    /// The gateway's own skill hub — the live sources it searches.
+    case hub
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .catalogue: return "公開目錄"
+        case .hub: return "技能市集"
+        }
+    }
+}
+
+// MARK: - Skill hub models
+//
+// The hub's own shapes. They never travel inside a CatalogEntry: a hub row
+// installs by identifier, not by the snapshot's sha/subdir pair, so the two
+// answer sets stay apart.
+
+/// One source the gateway can search, as the hub sources endpoint reports it.
+struct SkillHubSource: Decodable, Identifiable, Hashable {
+    var id: String
+    var label: String
+    /// The index answers when it is available; the other sources never say.
+    var available: Bool?
+    /// GitHub's rate-limit flag.
+    var rateLimited: Bool?
+    /// False when the index already covers this source, so searching it on its
+    /// own would only repeat the index.
+    var searchable: Bool?
+}
+
+/// One skill the hub offers.
+struct SkillHubResult: Decodable, Identifiable, Hashable {
+    var name: String
+    var description: String
+    var source: String
+    var identifier: String
+    var trustLevel: String
+    var repo: String?
+    var tags: [String]
+
+    var id: String { identifier }
+}
+
+/// What the hub lock file knows about a skill that is already installed.
+struct SkillHubInstalledEntry: Decodable, Hashable {
+    var name: String?
+    var trustLevel: String?
+    var scanVerdict: String?
+}
+
+/// The connected sources, the featured skills and the installed ones.
+struct SkillHubSourcesResponse: Decodable {
+    var sources: [SkillHubSource]?
+    var indexAvailable: Bool?
+    var featured: [SkillHubResult]?
+    var installed: [String: SkillHubInstalledEntry]?
+}
+
+/// One search answer: the hits, where they came from and what timed out.
+struct SkillHubSearchResponse: Decodable {
+    var results: [SkillHubResult]?
+    var sourceCounts: [String: Int]?
+    var timedOut: [String]?
+    var installed: [String: SkillHubInstalledEntry]?
+}
+
+/// A skill's SKILL.md and file manifest, read without installing it.
+struct SkillHubPreview: Decodable {
+    var name: String
+    var description: String
+    var source: String
+    var identifier: String
+    var trustLevel: String
+    var repo: String?
+    var tags: [String]
+    var skillMd: String
+    var files: [String]
+}
+
+/// One thing the scanner found.
+struct SkillHubScanFinding: Decodable, Hashable {
+    var severity: String
+    var category: String
+    var file: String
+    var line: Int?
+    var description: String
+}
+
+/// The optional second opinion the gateway adds to a scan. It only exists
+/// when the extra scanner is installed, and its shape varies between
+/// versions — so every field is optional and a mismatch only costs this one
+/// block, never the whole scan.
+struct SkillHubTier1: Decodable {
+    var passed: Bool?
+    var findings: [SkillHubTier1Finding]?
+
+    init(from decoder: Decoder) throws {
+        // A tier1 that is not an object at all must not sink the scan it
+        // came with, so the block is read defensively.
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            passed = nil
+            findings = nil
+            return
+        }
+        passed = try? container.decodeIfPresent(Bool.self, forKey: .passed)
+        findings = try? container.decodeIfPresent([SkillHubTier1Finding].self, forKey: .findings)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case passed
+        case findings
+    }
+}
+
+/// One Tier 1 finding.
+struct SkillHubTier1Finding: Decodable, Hashable {
+    var check: String?
+    var validator: String?
+    var severity: String?
+    var message: String?
+    var file: String?
+    var line: Int?
+    var secretsClass: Bool?
+}
+
+/// The scanner's verdict on one skill.
+struct SkillHubScanResult: Decodable {
+    var name: String
+    var identifier: String
+    var source: String
+    var trustLevel: String
+    var verdict: String
+    var summary: String
+    var policy: String
+    var policyReason: String?
+    var findings: [SkillHubScanFinding]
+    var severityCounts: [String: Int]
+    /// The gateway's optional Tier 1 second opinion.
+    var tier1: SkillHubTier1?
+}
+
+/// One skill that ships with Hermes but installs on demand.
+struct OfficialSkillInfo: Decodable, Identifiable, Hashable {
+    var category: String
+    var description: String
+    var identifier: String
+    var installed: Bool
+    var name: String
+    var tags: [String]
+
+    var id: String { identifier }
+}
+
+// MARK: - Skill hub logic
+
+/// The install policy a scan verdict allows.
+enum SkillHubPolicy: String {
+    case allow
+    case ask
+    case block
+    case unknown
+}
+
+/// The safety verdict a scan reports.
+enum SkillHubVerdict: String {
+    case safe
+    case caution
+    case dangerous
+    case unknown
+}
+
+/// The colour role a policy or a verdict paints in.
+enum SkillHubTone {
+    case positive
+    case caution
+    case negative
+    case neutral
+}
+
+/// The hub's own arithmetic.
+///
+/// Everything here is pure — no gateway, no view — so the rules can be
+/// checked on their own.
+enum SkillHubLogic {
+
+    /// The identifier a hit is installed under.
+    ///
+    /// ClawHub installs are keyed by "clawhub/<slug>" while the search hit
+    /// carries the bare slug, so the lock file has to be asked under both.
+    static func installIdentifier(source: String, identifier: String) -> String {
+        if source.lowercased() == "clawhub", !identifier.hasPrefix("clawhub/") {
+            return "clawhub/\(identifier)"
+        }
+        return identifier
+    }
+
+    /// The trust rank a level carries — built-in beats trusted beats
+    /// community, the order the gateway dedupes by.
+    static func trustRank(_ level: String) -> Int {
+        switch level {
+        case "builtin": return 2
+        case "trusted": return 1
+        default: return 0
+        }
+    }
+
+    /// The label a trust level reads as.
+    static func trustLabel(_ level: String) -> String {
+        switch level {
+        case "builtin": return "內建"
+        case "trusted": return "已驗證"
+        case "community": return "社群"
+        default: return level.isEmpty ? "未知" : level
+        }
+    }
+
+    /// The policy a raw policy string names.
+    static func policy(_ raw: String) -> SkillHubPolicy {
+        SkillHubPolicy(rawValue: raw) ?? .unknown
+    }
+
+    /// The verdict a raw verdict string names.
+    static func verdict(_ raw: String) -> SkillHubVerdict {
+        SkillHubVerdict(rawValue: raw) ?? .unknown
+    }
+
+    /// The tone a policy paints in.
+    static func tone(for policy: SkillHubPolicy) -> SkillHubTone {
+        switch policy {
+        case .allow: return .positive
+        case .ask: return .caution
+        case .block: return .negative
+        case .unknown: return .neutral
+        }
+    }
+
+    /// The tone a verdict paints in.
+    static func tone(for verdict: SkillHubVerdict) -> SkillHubTone {
+        switch verdict {
+        case .safe: return .positive
+        case .caution: return .caution
+        case .dangerous: return .negative
+        case .unknown: return .neutral
+        }
+    }
+
+    /// The findings counted by severity — always the four levels, so a row
+    /// can ask for one without checking whether it was there.
+    static func severityCounts(_ severities: [String]) -> [String: Int] {
+        var counts = ["critical": 0, "high": 0, "medium": 0, "low": 0]
+        for severity in severities {
+            counts[severity, default: 0] += 1
+        }
+        return counts
+    }
+
+    /// Why a source needs a warning, or nil when it is fine.
+    static func attentionReason(sourceID: String, available: Bool?, rateLimited: Bool?) -> String? {
+        if rateLimited == true {
+            return "\(sourceLabel(sourceID: sourceID, fallback: sourceID)) API 速率受限，設定 GITHUB_TOKEN 可以提高額度。"
+        }
+        if available == false {
+            return "\(sourceLabel(sourceID: sourceID, fallback: sourceID)) 目前無法使用，改用其他即時來源。"
+        }
+        return nil
+    }
+
+    /// The name a source reads as.
+    static func sourceLabel(sourceID: String, fallback: String) -> String {
+        switch sourceID {
+        case "official": return "官方目錄"
+        case "hermes-index": return "Hermes 索引"
+        case "skills-sh": return "skills.sh"
+        case "well-known": return "Well-Known"
+        case "url": return "直接網址"
+        case "github": return "GitHub"
+        case "clawhub": return "ClawHub"
+        case "lobehub": return "LobeHub"
+        case "browse-sh": return "browse.sh"
+        default: return fallback.isEmpty ? sourceID : fallback
+        }
+    }
+
+    /// The one-line summary of a search: how many, how long, and where they
+    /// came from.
+    static func searchMeta(
+        count: Int,
+        milliseconds: Int?,
+        sourceCounts: [String: Int],
+        timedOut: [String]
+    ) -> String {
+        var parts = ["\(count) 筆結果"]
+        if let milliseconds {
+            parts.append(String(format: "%.1f 秒", Double(milliseconds) / 1000))
+        }
+        let perSource = sourceCounts
+            .filter { $0.value > 0 }
+            .sorted { $0.key < $1.key }
+            .map { "\(sourceLabel(sourceID: $0.key, fallback: $0.key)):\($0.value)" }
+        if !perSource.isEmpty {
+            parts.append(perSource.joined(separator: " · "))
+        }
+        if !timedOut.isEmpty {
+            let names = timedOut
+                .map { sourceLabel(sourceID: $0, fallback: $0) }
+                .joined(separator: "、")
+            parts.append("逾時來源：\(names)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+// MARK: - Skill hub logic end

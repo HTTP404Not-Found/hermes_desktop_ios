@@ -243,10 +243,10 @@ struct ConnectionSettingsView: View {
             }
 
             Button {
-                Task { await connection.toggleWebAccess() }
+                Task { await connection.applyWebAccessChange() }
             } label: {
                 HStack {
-                    Text(connection.webAccess?.enabled == true ? "關閉 Web 存取" : "開啟 Web 存取")
+                    Text(webAccessActionTitle)
                     Spacer()
                     if connection.isWorking {
                         ProgressView().controlSize(.small)
@@ -266,7 +266,20 @@ struct ConnectionSettingsView: View {
         } header: {
             SettingsSectionLabel(title: "區網存取")
         } footer: {
-            Text("Web 存取由後端電腦提供，開啟後同一個網路裡的其他裝置也能開啟 Hermes 網頁版。")
+            Text("Web 存取由後端電腦提供，開啟後同一個網路裡的其他裝置也能開啟 Hermes 網頁版。改了設定之後，閘道器要重新啟動才會套用。")
+        }
+    }
+
+    /// The one button the desktop shows: start, restart or stop, depending
+    /// on whether the saved config and what the gateway serves agree.
+    private var webAccessActionTitle: String {
+        switch connection.webAccessPhase {
+        case .off:
+            return "開啟 Web 存取"
+        case .pendingOff, .pendingOn:
+            return "重新啟動閘道"
+        case .serving, .unavailable:
+            return "關閉 Web 存取"
         }
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The control panel.
 ///
@@ -44,6 +45,7 @@ struct CommandCenterView: View {
     @State private var query = ""
     @State private var notice: String?
     @State private var showsRestartConfirm = false
+    @State private var showsDebugShareConfirm = false
     @State private var resetTarget: String?
 
     var body: some View {
@@ -84,6 +86,19 @@ struct CommandCenterView: View {
             Button("取消", role: .cancel) { resetTarget = nil }
         } message: {
             Text("被刪除的記憶無法復原。")
+        }
+        .alert(
+            "要將偵錯報告上傳到公開貼上服務嗎？",
+            isPresented: $showsDebugShareConfirm
+        ) {
+            Button("上傳", role: .destructive) {
+                Task { await store.shareDebug() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            // The desktop's own copy for the consent dialog
+            // (apps/desktop/src/i18n/zh-hant_command_center.ts).
+            Text("將摘要上傳到公開貼上服務：Hermes、Python 與作業系統版本，已連線平台與工具集名稱，設定鍵名（不含值），以及警告/錯誤計數。不包含任何日誌行或訊息文字。貼上內容會在 6 小時後自動刪除；若 paste.rs 無法連線，備援的 dpaste.com 會將其公開保留 1 天，且無法提前刪除。")
         }
         .overlay(alignment: .top) { noticeBanner }
         .onChange(of: store.notice) { _, value in
@@ -539,13 +554,64 @@ struct CommandCenterView: View {
                     subtitle: "把目前的設定打包成壓縮檔",
                     action: { await store.runBackup() }
                 )
+                maintenanceRow(
+                    title: store.isSharingDebug ? "上傳中" : "分享診斷資料",
+                    subtitle: "上傳版本、設定鍵名與錯誤計數（不含日誌內容），取得可分享的連結",
+                    isDisabled: store.isSharingDebug,
+                    action: { showsDebugShareConfirm = true }
+                )
+
+                if let share = store.debugShare, !(share.urls ?? [:]).isEmpty {
+                    debugShareLinks(share)
+                }
+                if let error = store.debugShareError {
+                    Text(error)
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textSecondary)
+                }
             }
+        }
+    }
+
+    /// The links the diagnostics upload came back with, each one copyable.
+    private func debugShareLinks(_ share: DebugShareResponse) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.space2) {
+            Text("分享連結")
+                .font(Typo.micro)
+                .foregroundStyle(Palette.textSecondary)
+            ForEach((share.urls ?? [:]).sorted(by: { $0.key < $1.key }), id: \.key) { entry in
+                HStack {
+                    Text("\(entry.key): \(entry.value)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("複製") {
+                        UIPasteboard.general.string = entry.value
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            if let seconds = share.autoDeleteSeconds, seconds > 0 {
+                Text("貼上內容會在 \(seconds / 3600) 小時後自動刪除。")
+                    .font(Typo.micro)
+                    .foregroundStyle(Palette.textTertiary)
+            }
+        }
+        .padding(Metrics.space3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                .fill(Palette.fill8)
         }
     }
 
     private func maintenanceRow(
         title: String,
         subtitle: String,
+        isDisabled: Bool = false,
         action: @escaping () async -> Void
     ) -> some View {
         HStack {
@@ -563,7 +629,7 @@ struct CommandCenterView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(store.isLoadingMaintenance)
+            .disabled(store.isLoadingMaintenance || isDisabled)
         }
         .padding(.vertical, 2)
     }

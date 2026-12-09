@@ -146,6 +146,13 @@ final class CapabilitiesStore {
         }
     }
 
+    /// Run a toolset provider's own install hook.
+    ///
+    /// The gateway spawns it as a background action; the answer is the
+    /// action's name (apps/desktop/src/api/toolsets.ts, runToolsetPostSetup).
+    func runToolsetPostSetup(name: String, key: String) async throws -> String? {
+        try await client.runToolsetPostSetup(name: name, key: key)
+    }
     // MARK: - Skills
 
     /// The full SKILL.md of one skill.

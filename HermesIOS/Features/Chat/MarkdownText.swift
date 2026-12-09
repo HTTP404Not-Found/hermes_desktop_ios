@@ -53,6 +53,8 @@ struct MarkdownText: View {
                         .textSelection(.enabled)
                 case .divider:
                     Divider().overlay(Palette.separator)
+                case .table(let table):
+                    MarkdownTable(table: table)
                 }
             }
         }
@@ -60,16 +62,25 @@ struct MarkdownText: View {
 
     // MARK: - Parsing
 
-    private enum Block {
+    enum Block: Equatable {
         case code(String?, String)
         case heading(Int, String)
         case bullet(Int, String)
         case quote(String)
         case paragraph(String)
         case divider
+        case table(MarkdownTableModel)
     }
 
     private var blocks: [Block] {
+        Self.parseBlocks(source)
+    }
+
+    /// The block stream of a message.
+    ///
+    /// The table grammar lives in `MarkdownTableParser`; the blocks around
+    /// it are the phone's own block-level renderer.
+    static func parseBlocks(_ source: String) -> [Block] {
         var result: [Block] = []
         var paragraph: [String] = []
 
@@ -103,6 +114,14 @@ struct MarkdownText: View {
                     index += 1
                 }
                 result.append(.code(language.isEmpty ? nil : language, code.joined(separator: "\n")))
+                continue
+            }
+
+            // Table
+            if let parsed = MarkdownTableParser.parse(lines: lines, at: index) {
+                flushParagraph()
+                result.append(.table(parsed.table))
+                index = parsed.nextIndex
                 continue
             }
 
@@ -173,13 +192,7 @@ struct MarkdownText: View {
     // MARK: - Rendering helpers
 
     private func attributed(_ text: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: text,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .full,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        )) ?? AttributedString(text)
+        MarkdownInline.attributed(text)
     }
 
     private func headingFont(_ level: Int) -> Font {

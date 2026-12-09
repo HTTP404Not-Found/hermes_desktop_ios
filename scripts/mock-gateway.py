@@ -22,6 +22,7 @@ The socket speaks the subset of JSON-RPC the app uses. Prompts steer it:
     "失敗"      -> the turn ends with `message.complete {status: error}`
 """
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -57,6 +58,11 @@ DEAD_REFRESH = os.environ.get("MOCK_DEAD_REFRESH") == "1"
 FLAKY_BEARER = os.environ.get("MOCK_FLAKY_BEARER") == "1"
 # A gateway that does not stream: the reply arrives whole, in the completion.
 WHOLE_REPLY = os.environ.get("MOCK_WHOLE_REPLY") == "1"
+# MOCK_SUBAGENTS=1 makes the mock emit the gateway's subagent frames during a
+# turn and answer the `subagent.list` roster RPC. It is opt-in: the block the
+# frames raise sits above the composer, so leaving it on by default would move
+# the controls the existing UI tests look for.
+SUBAGENTS = os.environ.get("MOCK_SUBAGENTS") == "1"
 #: The reply that mode delivers. Its own words, so a test can look for them
 #: without matching anything the composer always shows.
 WHOLE_REPLY_TEXT = "整段回覆：這是一次不串流的回答。"
@@ -119,6 +125,9 @@ def make_session(sid, title, preview, cwd, branch, model, provider, last_active,
 
 STATE = {
     "model": {"provider": "anthropic", "model": "claude-sonnet-4-5"},
+    # The subagent runs the mock announced, keyed by session: the roster RPC
+    # reports them so the app's poll does not drop the live ones.
+    "subagents": {},
     "sessions": [
         make_session(
             "sess-ios-port",
@@ -187,6 +196,17 @@ STATE = {
             ago(days=1),
             pinned=True,
             message_count=27,
+        ),
+        make_session(
+            "sess-old-notes",
+            "舊筆記：2025 年的除錯紀錄",
+            "整理去年的問題清單，順便把時間軸補齊。",
+            "/Users/wai/Projects/portal",
+            "main",
+            "claude-sonnet-4-5",
+            "anthropic",
+            ago(days=40),
+            message_count=11,
         ),
         make_session(
             "sess-archive",
@@ -603,6 +623,34 @@ def transcript_for(sid):
             "role": "assistant",
             "content": "已經分派給設定 worker，目前在讀 `docs/inventory/settings.md`。完成後我會回報建置結果。",
             "timestamp": ago(minutes=19),
+        },
+        # A Markdown table, the way a reply that reports a scan delivers one.
+        {
+            "id": 8,
+            "role": "assistant",
+            "content": "| 輸出編號 | 嚴重度 | 阻斷/高/中/低 |\n| --- | --- | --- |\n| 1 | 高 | 是 |\n| 2 | 中 | 否 |",
+            "timestamp": ago(minutes=18),
+        },
+        # A long reply, so the conversation is taller than the screen and the
+        # transcript can actually be scrolled.
+        {
+            "id": 10,
+            "role": "assistant",
+            "content": "\n".join(
+                f"第 {index} 點：把這一段的說明寫清楚，測試才能讀得到中間的內容。"
+                for index in range(1, 15)
+            ),
+            "timestamp": ago(minutes=16),
+        },
+        # A background process the gateway reports: it is not prose, and the
+        # desktop draws it as its own expandable line.
+        {
+            "id": 9,
+            "role": "assistant",
+            "display_kind": "process_complete",
+            "display_metadata": {"display_text": "Background Process Failed (exit 1): bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh"},
+            "content": "[IMPORTANT: Background process proc_b3bff4b3cef9 exited (exit code 1).\nCommand: bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh\nOutput:\n\n===> Starting restore\nline two of output\n\nline after a blank line\nstill part of the same process]",
+            "timestamp": ago(minutes=17),
         },
     ]
 
@@ -1112,6 +1160,74 @@ def r_relay_link(m, q, body):
     return 200, {"platform": platform, "code": "LINK-4821", "command": f"/link LINK-4821", "bot_url": f"https://t.me/hermes_demo_bot", "expires_at": ahead(minutes=15)}
 
 
+#: The Telegram pairings this mock has started. The real service keeps them
+#: in the backend process's memory, and so does the mock.
+TELEGRAM_PAIRINGS: dict = {}
+
+
+def r_telegram_onboarding_start(m, q, body):
+    """The pairing service mints a bot on the reader's behalf.
+
+    The pairing is remembered in the mock's own memory, the way the real
+    service keeps it in the backend process's memory: the status call only
+    answers for a pairing this mock started.
+    """
+    pairing_id = f"pair-{uuid.uuid4().hex[:8]}"
+    # `expire=1` hands back a pairing that is already gone, the way an expired
+    # or claimed one answers.
+    expired = (q.get("expire") or ["0"])[0] == "1"
+    TELEGRAM_PAIRINGS[pairing_id] = {"polls": 0, "expired": expired}
+    return 200, {
+        "pairing_id": pairing_id,
+        "suggested_username": "hermes_ios_bot",
+        "deep_link": f"https://t.me/hermes_ios_bot?start={pairing_id}",
+        "qr_payload": f"https://t.me/hermes_ios_bot?start={pairing_id}",
+        "expires_at": iso(NOW + timedelta(minutes=10)),
+    }
+
+
+def r_telegram_onboarding_status(m, q, body):
+    pairing_id = m.group("pairing")
+    record = TELEGRAM_PAIRINGS.get(pairing_id)
+    if record is None:
+        return 404, {"detail": "Telegram setup session not found"}
+    record["polls"] = record.get("polls", 0) + 1
+    # A pairing that was expired or claimed is gone for good: the service
+    # answers 410 and the reader has to start a new one.
+    if record.get("expired"):
+        TELEGRAM_PAIRINGS.pop(pairing_id, None)
+        return 410, {"detail": "Telegram setup is no longer available. Start a new setup."}
+    # The bot shows up on the second poll, the way a reader who scanned the
+    # QR confirms it.
+    if record["polls"] < 2:
+        return 200, {"status": "waiting", "expires_at": iso(NOW + timedelta(minutes=10))}
+    return 200, {
+        "status": "ready",
+        "bot_username": "hermes_ios_bot",
+        "owner_user_id": "100200300",
+        "expires_at": iso(NOW + timedelta(minutes=10)),
+    }
+
+
+def r_telegram_onboarding_apply(m, q, body):
+    pairing_id = m.group("pairing")
+    body = body or {}
+    allowed = body.get("allowed_user_ids") or []
+    if not allowed:
+        return 400, {"detail": "Add at least one allowed Telegram user ID."}
+    return 200, {
+        "ok": True,
+        "platform": "telegram",
+        "bot_username": "hermes_ios_bot",
+        "needs_restart": False,
+    }
+
+
+def r_telegram_onboarding_cancel(m, q, body):
+    TELEGRAM_PAIRINGS.pop(m.group("pairing"), None)
+    return 200, {"ok": True}
+
+
 def r_relay_link_state(m, q, body):
     return 200, {"state": "pending", "reason": None}
 
@@ -1233,6 +1349,227 @@ def r_skill_hub_updates(m, q, body):
         {"name": "release-notes", "identifier": "nous/release-notes", "source": "hub"},
         {"name": "ui-audit", "identifier": "community/ui-audit", "source": "hub"},
     ]}
+
+
+#: The hub skills the mock knows about, the way the real hub reports the
+#: rows its sources carry.
+HUB_SKILLS = [
+    {
+        "name": "release-notes",
+        "description": "把這次改動寫成使用者文件。",
+        "source": "github",
+        "identifier": "nous/release-notes",
+        "trust_level": "builtin",
+        "repo": "https://github.com/nous/release-notes",
+        "tags": ["docs", "release"],
+    },
+    {
+        "name": "ui-audit",
+        "description": "掃描介面並回報可及性問題。",
+        "source": "community",
+        "identifier": "community/ui-audit",
+        "trust_level": "community",
+        "repo": None,
+        "tags": ["audit", "ui"],
+    },
+]
+
+
+def r_skill_hub_sources(m, q, body):
+    return 200, {
+        "sources": [
+            {"id": "hermes-index", "label": "Hermes Index", "available": True, "searchable": True},
+            {"id": "github", "label": "GitHub", "available": True, "searchable": True},
+            {"id": "clawhub", "label": "ClawHub", "available": False, "searchable": False},
+        ],
+        "index_available": True,
+        "featured": HUB_SKILLS[:1],
+        "installed": {
+            "nous/release-notes": {
+                "name": "release-notes",
+                "trust_level": "builtin",
+                "scan_verdict": "safe",
+            },
+        },
+    }
+
+
+def r_skill_hub_search(m, q, body):
+    query = (q.get("q") or [""])[0].strip()
+    if not query:
+        return 200, {"results": [], "source_counts": {}, "timed_out": [], "installed": {}}
+    needle = query.lower()
+    results = [
+        row for row in HUB_SKILLS
+        if needle in row["name"].lower()
+        or needle in row["description"].lower()
+        or any(needle in tag.lower() for tag in row["tags"])
+    ]
+    counts = {}
+    for row in results:
+        counts[row["source"]] = counts.get(row["source"], 0) + 1
+    return 200, {
+        "results": results,
+        "source_counts": counts,
+        "timed_out": [],
+        "installed": {
+            "nous/release-notes": {
+                "name": "release-notes",
+                "trust_level": "builtin",
+                "scan_verdict": "safe",
+            },
+        },
+    }
+
+
+def r_skill_hub_official(m, q, body):
+    return 200, {"skills": [
+        {
+            "category": "docs",
+            "description": "把這次改動寫成使用者文件。",
+            "identifier": "nous/release-notes",
+            "installed": True,
+            "name": "release-notes",
+            "tags": ["docs"],
+        },
+    ]}
+
+
+def r_skill_hub_preview(m, q, body):
+    identifier = (q.get("identifier") or [""])[0]
+    row = next((r for r in HUB_SKILLS if r["identifier"] == identifier), None)
+    if row is None:
+        return 404, {"detail": "Skill not found in the hub"}
+    return 200, {
+        "name": row["name"],
+        "description": row["description"],
+        "source": row["source"],
+        "identifier": row["identifier"],
+        "trust_level": row["trust_level"],
+        "repo": row["repo"],
+        "tags": row["tags"],
+        "skill_md": "---\nname: " + row["name"] + "\n---\n\n" + row["description"] + "\n",
+        "files": ["SKILL.md"],
+    }
+
+
+def r_skill_hub_scan(m, q, body):
+    identifier = (q.get("identifier") or [""])[0]
+    row = next((r for r in HUB_SKILLS if r["identifier"] == identifier), None)
+    if row is None:
+        return 404, {"detail": "Skill not found in the hub"}
+    # A community skill is the one the desktop warns about.
+    cautious = row["trust_level"] == "community"
+    return 200, {
+        "name": row["name"],
+        "identifier": row["identifier"],
+        "source": row["source"],
+        "trust_level": row["trust_level"],
+        "verdict": "caution" if cautious else "safe",
+        "summary": "需要確認後才能安裝" if cautious else "沒有發現問題",
+        "policy": "ask" if cautious else "allow",
+        "policy_reason": "社群來源，請先確認內容" if cautious else None,
+        "findings": ([{
+            "severity": "medium",
+            "category": "network",
+            "file": "SKILL.md",
+            "line": 3,
+            "description": "技能會連到外部服務。",
+        }] if cautious else []),
+        "severity_counts": ({"critical": 0, "high": 0, "medium": 1, "low": 0} if cautious
+                            else {"critical": 0, "high": 0, "medium": 0, "low": 0}),
+    }
+
+
+#: The memory provider OAuth connect the mock is holding.
+MEMORY_OAUTH = {"state": "idle", "connected": False, "auth": None, "detail": "", "polls": 0}
+
+#: The profile archives the mock has staged, keyed by the path the gateway
+#: wrote to. The real service keeps them on its own filesystem.
+PROFILE_ARCHIVES: dict = {}
+#: The staged uploads, keyed by the path the gateway answered with.
+STAGED_UPLOADS: dict = {}
+
+
+def r_profile_export(m, q, body):
+    name = unquote(m.group("name"))
+    path = "/tmp/hermes-uploads/%s-archive.tar.gz" % name
+    # A real archive, so the download answers with the bytes it claims to.
+    PROFILE_ARCHIVES[path] = gzip.compress(
+        ("profile: %s\n" % name).encode("utf-8")
+    )
+    return 200, {"ok": True, "archive": path}
+
+
+def r_profile_export_download(m, q, body):
+    name = unquote(m.group("name"))
+    path = "/tmp/hermes-uploads/%s-archive.tar.gz" % name
+    payload = PROFILE_ARCHIVES.get(path)
+    if payload is None:
+        return 404, {"detail": "No export found for %s" % name}
+    # The real answer is a gzip file, not JSON, so the bytes go out as they are.
+    return 200, payload, "application/gzip"
+
+
+def r_profile_import(m, q, body):
+    body = body or {}
+    archive = (body.get("archive") or "").strip()
+    if not archive:
+        return 400, {"detail": "archive path is required"}
+    if archive not in PROFILE_ARCHIVES and archive not in STAGED_UPLOADS:
+        return 404, {"detail": "No such archive on the gateway: %s" % archive}
+    name = (body.get("name") or "").strip() or archive.rsplit("/", 1)[-1].replace("-archive.tar.gz", "")
+    return 200, {"ok": True, "name": name, "path": "/tmp/hermes-profiles/%s" % name, "desktop": None}
+
+
+def r_profile_setup_command(m, q, body):
+    name = unquote(m.group("name"))
+    return 200, {
+        "profile": name,
+        "command": "hermes profile import %s-archive.tar.gz" % name,
+    }
+
+
+def r_chat_file_upload(m, q, body):
+    # The gateway stages the file under the active profile and answers with the
+    # path it wrote to; the client never chooses a server path.
+    name = "%s-upload.tar.gz" % uuid.uuid4().hex[:8]
+    path = "/tmp/hermes-uploads/%s" % name
+    STAGED_UPLOADS[path] = b"archive"
+    return 200, {"ok": True, "path": path, "size": len(STAGED_UPLOADS[path])}
+
+
+def r_toolset_post_setup(m, q, body):
+    body = body or {}
+    return ok(name="tools-post-setup", pid=4312, key=body.get("key"))
+
+
+def r_messaging_catalog_install(m, q, body):
+    name = unquote(m.group("name"))
+    return 200, {
+        "ok": True,
+        "plugin_name": "%s-plugin" % name,
+        "platforms": [name],
+        "warnings": [],
+    }
+
+
+def r_memory_provider_oauth_start(m, q, body):
+    # The connect is pending until the status endpoint is polled.
+    MEMORY_OAUTH["state"] = "pending"
+    MEMORY_OAUTH["polls"] = 0
+    return 200, dict(MEMORY_OAUTH)
+
+
+def r_memory_provider_oauth_status(m, q, body):
+    MEMORY_OAUTH["polls"] = MEMORY_OAUTH.get("polls", 0) + 1
+    # The grant lands on the second poll, the way a reader who confirmed the
+    # browser flow would see it.
+    if MEMORY_OAUTH.get("polls", 0) >= 2:
+        MEMORY_OAUTH["state"] = "connected"
+        MEMORY_OAUTH["connected"] = True
+        MEMORY_OAUTH["auth"] = "oauth"
+    return 200, dict(MEMORY_OAUTH)
 
 
 def r_skill_hub_action(m, q, body):
@@ -1391,6 +1728,10 @@ def r_session_patch(m, q, body):
     if not row:
         return 404, {"detail": "Session not found"}
     body = body or {}
+    # The gateway refuses an unfenced write (hermes_cli/web_server_sessions.py):
+    # a write without request_id + expected_revision is answered with 409.
+    if not body.get("request_id") or body.get("expected_revision") is None:
+        return 409, {"detail": "mutation_identity_required"}
     for key in ("title", "pinned", "archived", "hidden", "unread"):
         if key in body:
             row[key] = body[key]
@@ -1399,10 +1740,142 @@ def r_session_patch(m, q, body):
 
 def r_session_delete(m, q, body):
     sid = m.group("id")
+    # The delete reads its precondition from the query, not from a body.
+    if not q.get("request_id") or q.get("expected_revision") is None:
+        return 409, {"detail": "mutation_identity_required"}
     with LOCK:
         STATE["sessions"] = [r for r in STATE["sessions"] if r["id"] != sid]
         STATE["messages"].pop(sid, None)
     return ok(deleted=1)
+
+
+def r_session_mutation_snapshot(m, q, body):
+    row = find_session(m.group("id"))
+    if not row:
+        # An absent anchor has revision zero by the owner's storage contract.
+        return 200, {"session_id": m.group("id"), "exists": False, "runtime_revision": 0, "runtime_generation": None, "project_id": None}
+    return 200, {
+        "session_id": row["id"],
+        "exists": True,
+        "runtime_revision": int(row.get("runtime_revision", 5)),
+        "runtime_generation": row.get("runtime_generation"),
+        "project_id": row.get("project_id"),
+    }
+
+
+def r_profile_sessions(m, q, body):
+    archived = (q.get("archived", ["exclude"])[0] or "exclude").lower()
+    rows = list(STATE["sessions"])
+    if archived == "exclude":
+        rows = [r for r in rows if not r.get("archived")]
+    elif archived == "only":
+        rows = [r for r in rows if r.get("archived")]
+    source = (q.get("source", [""])[0] or "").strip()
+    if source:
+        rows = [r for r in rows if (r.get("source") or "") == source]
+    excluded = [s for s in ((q.get("exclude_sources", [""])[0] or "").split(",")) if s]
+    if excluded:
+        rows = [r for r in rows if (r.get("source") or "") not in excluded]
+    if (q.get("order", ["recent"])[0] or "recent") == "created":
+        rows.sort(key=lambda r: r["started_at"], reverse=True)
+    else:
+        rows.sort(key=lambda r: r["last_active"], reverse=True)
+    limit = int(q.get("limit", ["40"])[0])
+    offset = int(q.get("offset", ["0"])[0])
+    page = [numeric_flags(row) for row in rows[offset:offset + limit]]
+    return 200, {
+        "sessions": page,
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "profile_totals": {"default": len(rows)},
+        "errors": [],
+        "storage": {},
+    }
+
+
+def r_session_pull_requests(m, q, body):
+    ids = (body or {}).get("ids") or []
+    found = {}
+    for sid in ids:
+        row = find_session(sid)
+        if row and row.get("pull_request"):
+            found[sid] = row["pull_request"]
+    return 200, {"pull_requests": found, "scanned": list(ids)}
+
+
+MOA_STATE = {
+    "default_preset": "default",
+    "active_preset": "",
+    "presets": {
+        "default": {
+            "reference_models": [{"provider": "nous", "model": "hermes-4", "enabled": True}],
+            "aggregator": {"provider": "nous", "model": "hermes-4", "enabled": True},
+            "reference_temperature": 0,
+            "aggregator_temperature": 0,
+            "enabled": True,
+            "degraded_reference_policy": "loud",
+            "reference_timeout": None,
+        }
+    },
+    "reference_models": [{"provider": "nous", "model": "hermes-4", "enabled": True}],
+    "aggregator": {"provider": "nous", "model": "hermes-4", "enabled": True},
+    "reference_temperature": 0,
+    "aggregator_temperature": 0,
+    "enabled": True,
+    "degraded_reference_policy": "loud",
+    "reference_timeout": None,
+}
+
+
+def r_moa_get(m, q, body):
+    return 200, json.loads(json.dumps(MOA_STATE))
+
+
+def r_moa_put(m, q, body):
+    payload = body or {}
+    for key in ("default_preset", "active_preset", "presets", "reference_models", "aggregator",
+                "reference_temperature", "aggregator_temperature", "enabled",
+                "degraded_reference_policy", "reference_timeout"):
+        if key in payload:
+            MOA_STATE[key] = payload[key]
+    return 200, dict({"ok": True}, **json.loads(json.dumps(MOA_STATE)))
+
+
+def r_recommended_default(m, q, body):
+    provider = (q.get("provider", [""])[0] or "").strip()
+    if provider.lower() == "nous":
+        return 200, {"provider": "nous", "model": "hermes-4", "free_tier": True}
+    return 200, {"provider": provider, "model": "", "free_tier": None}
+
+
+def r_nous_handoff(m, q, body):
+    return 200, {
+        "state": "claimed",
+        "lines": ["你的免費層應用已移到這個帳號。"],
+        "account_email": "wai@example.com",
+        "connectors_kind": "managed",
+        "moved_toolkits": ["github"],
+        "dropped_toolkits": [],
+        "probably_moved": True,
+        "updated_at": "t1",
+    }
+
+
+def r_debug_share(m, q, body):
+    if not (body or {}).get("consent"):
+        return 400, {"detail": "Debug share requires explicit consent (consent: true)"}
+    return 200, {
+        "ok": True,
+        "urls": {"Report": "https://paste.rs/mock1234"},
+        "failures": {},
+        "redacted": True,
+        "auto_delete_seconds": 21600,
+    }
+
+
+def r_web_access_restart(m, q, body):
+    return 200, {"enabled": True, "gateway_state": "serving", "gateway_url": "http://127.0.0.1:%d" % PORT, "lan_address": "192.168.1.24", "public_url": None, "port": PORT, "mode": "lan", "nous_signed_in": True, "restart_started": True, "restart_pid": 4242, "restart_busy": False, "restart_error": None}
 
 
 def r_model_info(m, q, body):
@@ -2057,19 +2530,26 @@ ROUTES = [
     ("POST", r"^/api/auth/ws-ticket$", r_ws_ticket),
     ("GET", r"^/api/status$", r_status),
     ("GET", r"^/api/webapp-access/status$", r_web_access),
+    ("POST", r"^/api/webapp-access/restart$", r_web_access_restart),
     ("POST", r"^/api/webapp-access/start$", r_web_access_start),
     ("POST", r"^/api/webapp-access/stop$", r_web_access_stop),
     ("GET", r"^/api/sessions$", r_sessions),
+    ("GET", r"^/api/profiles/sessions$", r_profile_sessions),
+    ("POST", r"^/api/profiles/sessions/pull-requests$", r_session_pull_requests),
     ("GET", r"^/api/profiles/sessions/sidebar$", r_sidebar),
     ("GET", r"^/api/sessions/search$", r_session_search),
     ("GET", r"^/api/sessions/(?P<id>[^/]+)$", r_session),
     ("GET", r"^/api/sessions/(?P<id>[^/]+)/messages$", r_session_messages),
+    ("GET", r"^/api/sessions/(?P<id>[^/]+)/mutation-snapshot$", r_session_mutation_snapshot),
     ("PATCH", r"^/api/sessions/(?P<id>[^/]+)$", r_session_patch),
     ("DELETE", r"^/api/sessions/(?P<id>[^/]+)$", r_session_delete),
     ("GET", r"^/api/model/info$", r_model_info),
     ("GET", r"^/api/model/options$", r_model_options),
     ("POST", r"^/api/model/set$", r_model_set),
     ("GET", r"^/api/model/auxiliary$", r_model_auxiliary),
+    ("GET", r"^/api/model/moa$", r_moa_get),
+    ("PUT", r"^/api/model/moa$", r_moa_put),
+    ("GET", r"^/api/model/recommended-default$", r_recommended_default),
     ("GET", r"^/api/model/catalog$", r_model_catalog),
     ("GET", r"^/api/skills$", r_skills),
     ("GET", r"^/api/skills/content$", r_skill_content),
@@ -2113,9 +2593,11 @@ ROUTES = [
     ("POST", r"^/api/audio/speak$", r_speak),
     ("GET", r"^/api/delegation/routing$", r_delegation),
     ("GET", r"^/api/providers/oauth$", r_oauth),
+    ("GET", r"^/api/providers/oauth/nous/handoff$", r_nous_handoff),
     ("POST", r"^/api/providers/oauth/(?P<id>[^/]+)/start$", r_oauth_start),
     ("GET", r"^/api/providers/oauth/(?P<id>[^/]+)/poll/(?P<session>[^/]+)$", r_oauth_poll),
     ("POST", r"^/api/providers/validate$", r_provider_validate),
+    ("POST", r"^/api/ops/debug-share$", r_debug_share),
     ("POST", r"^/api/ops/(?P<name>[^/]+)$", r_ops),
     ("GET", r"^/api/actions/(?P<name>[^/]+)/status$", r_action_status),
     ("GET", r"^/api/hermes/update/check$", r_update_check),
@@ -2138,6 +2620,10 @@ ROUTES = [
     ("POST", r"^/api/env/reveal$", r_env_reveal),
     ("POST", r"^/api/gateway/restart$", r_gateway_restart),
     ("PUT", r"^/api/memory/provider$", r_memory_provider),
+    ("POST", r"^/api/tools/toolsets/(?P<name>[^/]+)/post-setup$", r_toolset_post_setup),
+    ("POST", r"^/api/messaging/catalog/(?P<name>[^/]+)/install$", r_messaging_catalog_install),
+    ("POST", r"^/api/memory/providers/(?P<name>[^/]+)/oauth/start$", r_memory_provider_oauth_start),
+    ("GET", r"^/api/memory/providers/(?P<name>[^/]+)/oauth/status$", r_memory_provider_oauth_status),
     ("GET", r"^/api/memory/providers/(?P<name>[^/]+)/config$", r_memory_provider_config),
     ("PUT", r"^/api/memory/providers/(?P<name>[^/]+)/config$", r_memory_provider_config),
     ("POST", r"^/api/memory/reset$", r_memory_reset),
@@ -2148,6 +2634,10 @@ ROUTES = [
     ("POST", r"^/api/messaging/relay/(?P<platform>[^/]+)/link$", r_relay_link),
     ("GET", r"^/api/messaging/relay/link/(?P<code>[^/]+)$", r_relay_link_state),
     ("DELETE", r"^/api/messaging/relay/(?P<platform>[^/]+)/accounts/(?P<user>[^/]+)$", r_relay_account_delete),
+    ("POST", r"^/api/messaging/telegram/onboarding/start$", r_telegram_onboarding_start),
+    ("GET", r"^/api/messaging/telegram/onboarding/(?P<pairing>[^/]+)$", r_telegram_onboarding_status),
+    ("POST", r"^/api/messaging/telegram/onboarding/(?P<pairing>[^/]+)/apply$", r_telegram_onboarding_apply),
+    ("DELETE", r"^/api/messaging/telegram/onboarding/(?P<pairing>[^/]+)$", r_telegram_onboarding_cancel),
     ("GET", r"^/api/pairing$", r_pairing),
     ("POST", r"^/api/pairing/approve$", r_pairing_ok),
     ("POST", r"^/api/pairing/revoke$", r_pairing_ok),
@@ -2170,6 +2660,16 @@ ROUTES = [
     ("PUT", r"^/api/skills/lock$", r_skill_lock),
     ("GET", r"^/api/skills/hub/updates$", r_skill_hub_updates),
     ("POST", r"^/api/skills/hub/(?P<action>install|uninstall|update)$", r_skill_hub_action),
+    ("GET", r"^/api/skills/hub/sources$", r_skill_hub_sources),
+    ("GET", r"^/api/skills/hub/search$", r_skill_hub_search),
+    ("GET", r"^/api/skills/hub/official$", r_skill_hub_official),
+    ("GET", r"^/api/skills/hub/preview$", r_skill_hub_preview),
+    ("GET", r"^/api/skills/hub/scan$", r_skill_hub_scan),
+    ("POST", r"^/api/profiles/import$", r_profile_import),
+    ("POST", r"^/api/profiles/(?P<name>[^/]+)/export$", r_profile_export),
+    ("POST", r"^/api/profiles/(?P<name>[^/]+)/export/download$", r_profile_export_download),
+    ("GET", r"^/api/profiles/(?P<name>[^/]+)/setup-command$", r_profile_setup_command),
+    ("POST", r"^/api/chat/file-upload$", r_chat_file_upload),
     ("POST", r"^/api/mcp/servers/(?P<name>[^/]+)/auth$", r_mcp_oauth_flow),
     ("GET", r"^/api/mcp/oauth/flows/(?P<flow>[^/]+)$", r_mcp_oauth_flow),
     ("POST", r"^/api/mcp/servers/(?P<name>[^/]+)/test$", r_mcp_test),
@@ -2244,6 +2744,22 @@ def mint_session(stored=None):
     return runtime, stored
 
 
+#: The (revision, generation) each stored session's next write is fenced by.
+#: session.resume hands these out and session.mutate checks them, so the pair a
+#: client reads and the pair it presents can never drift. Seeded from a row's own
+#: counters, or from stable defaults for a session that carries none.
+SESSION_FENCES: dict = {}
+
+
+def session_fence(sid):
+    if sid not in SESSION_FENCES:
+        row = find_session(sid)
+        revision = int(row.get("runtime_revision", 5)) if row else 0
+        generation = row.get("runtime_generation") if row else None
+        SESSION_FENCES[sid] = [revision, int(generation) if generation is not None else 3]
+    return SESSION_FENCES[sid]
+
+
 #: The params each contract-checked method accepts; anything else is refused.
 CONTRACT_PARAMS = {
     "client.capabilities": {"server_requests", "desktop_local", "client"},
@@ -2266,6 +2782,9 @@ CONTRACT_PARAMS = {
         "truncate_before_message_id", "confirm_truncate", "confirm_empty_truncate",
         "confirm_deep_truncate", "rebind_survivor_row_ids",
     },
+    # The fenced session write the slash commands go through: one identity, the
+    # revision and generation it must find, and the operation's payload.
+    "session.mutate": {"session_id", "request_id", "expected_revision", "operation", "payload", "expected_generation"},
     "session.interrupt": {"session_id", "expected_hosted_task_id", "resume"},
     "approval.respond": {"session_id", "choice", "all", "request_id", "reason"},
     "clarify.respond": {"session_id", "execution_generation", "prompt_id", "answer"},
@@ -2274,6 +2793,13 @@ CONTRACT_PARAMS = {
     "image.attach": {"session_id", "profile", "path"},
     "image.detach": {"session_id", "profile", "path"},
     "file.attach": {"session_id", "profile", "path", "data_url", "name", "staged_upload"},
+    # The subagent RPCs the app calls. The desktop's contract names them
+    # exactly: the roster, the transcript tail, the steer and the stop.
+    "subagent.list": {"session_id"},
+    "session.worktrees": {"session_id"},
+    "subagent.tail": {"session_id", "subagent_id"},
+    "subagent.steer": {"session_id", "subagent_id", "text"},
+    "subagent.interrupt": {"session_id", "subagent_id"},
 }
 
 #: The extensions the gateway stages an image under; anything else is refused.
@@ -2415,6 +2941,9 @@ class SocketSession:
                 if not self.ask_clarify(session_id, text):
                     return
 
+            if SUBAGENTS:
+                self.run_subagents(session_id)
+
             self.event("tool.generating", session_id, {"name": "read_file"})
             time.sleep(0.1)
             tool_id = f"tool-{uuid.uuid4().hex[:6]}"
@@ -2472,6 +3001,62 @@ class SocketSession:
             self.complete(session_id, turn_id, text=reply)
         except (OSError, ValueError):
             pass
+
+    def run_subagents(self, session_id):
+        """The frames the gateway sends while a subagent works.
+
+        The shape is the gateway's own (`subagent.spawn_requested`,
+        `subagent.start`, `subagent.progress`, `subagent.tool`), read by the
+        app's subagent channel. The run is also recorded, because the app
+        polls `subagent.list` every five seconds and treats the snapshot as
+        authoritative for the live runs: a mock that answered with an empty
+        roster would erase the very run it just announced.
+        """
+        run_id = f"sub-{uuid.uuid4().hex[:8]}"
+        goal = "唯讀檢查外掛的程式碼，輸出一張缺陷表"
+        with LOCK:
+            STATE["subagents"][session_id] = [{
+                "subagent_id": run_id,
+                "goal": goal,
+                "status": "running",
+                "model": "claude-sonnet-4-5",
+                "started_at": NOW.timestamp(),
+                "task_count": 1,
+                "task_index": 0,
+                "tool_count": 3,
+                "input_tokens": 1820,
+                "output_tokens": 412,
+                "files_read": ["docs/inventory/settings.md"],
+                "files_written": ["docs/notes.md"],
+            }]
+        self.event("subagent.spawn_requested", session_id, {
+            "subagent_id": run_id,
+            "goal": goal,
+            "status": "queued",
+            "task_count": 1,
+            "task_index": 0,
+            "started_at": NOW.timestamp(),
+        })
+        self.event("subagent.start", session_id, {
+            "subagent_id": run_id,
+            "goal": goal,
+            "status": "running",
+            "model": "claude-sonnet-4-5",
+            "started_at": NOW.timestamp(),
+        })
+        time.sleep(0.2)
+        self.event("subagent.progress", session_id, {
+            "subagent_id": run_id,
+            "text": "讀取 plugins/advisor 的原始碼",
+            "status": "running",
+        })
+        time.sleep(0.3)
+        self.event("subagent.tool", session_id, {
+            "subagent_id": run_id,
+            "tool_name": "Execute Code",
+            "tool_preview": "from hermes_tools import terminal",
+            "status": "running",
+        })
 
     def ask_approval(self, session_id, text):
         request_id = f"req-{uuid.uuid4().hex[:8]}"
@@ -2609,15 +3194,21 @@ class SocketSession:
                          "cwd": "/Users/you/Documents/hermes_ios", "branch": "main", "lazy": True},
             })
         elif method == "session.resume":
-            stored = params.get("session_id") or ""
+            sid = params.get("session_id") or ""
             with LOCK:
-                runtime = next((r for r, s in LIVE.items() if s == stored), None)
-                if runtime is None and find_session(stored) is not None:
-                    runtime, _ = mint_session(stored)
+                if sid in LIVE:
+                    # A runtime id addresses the session it was minted for.
+                    runtime, stored = sid, LIVE[sid]
+                else:
+                    stored = sid
+                    runtime = next((r for r, s in LIVE.items() if s == stored), None)
+                    if runtime is None and find_session(stored) is not None:
+                        runtime, _ = mint_session(stored)
                 rows = STATE["messages"].get(stored, [])
             if runtime is None:
                 self.error(request_id, 4007, "session not found")
             else:
+                fence = session_fence(stored)
                 self.result(request_id, {
                     "session_id": runtime,
                     "resumed": stored,
@@ -2627,8 +3218,90 @@ class SocketSession:
                     "messages_omitted": True,
                     "running": False,
                     "status": "idle",
+                    "revision": fence[0],
+                    "execution_generation": fence[1],
                     "info": {"model": "claude-sonnet-4-5", "cwd": "/Users/you/Documents/hermes_ios", "branch": "main"},
                 })
+        elif method == "session.mutate":
+            sid = params.get("session_id") or ""
+            operation = params.get("operation")
+            payload = params.get("payload") or {}
+            with LOCK:
+                if sid in LIVE:
+                    runtime, stored = sid, LIVE[sid]
+                else:
+                    stored = sid
+                    runtime = next((r for r, s in LIVE.items() if s == stored), None)
+                    if runtime is None and find_session(stored) is not None:
+                        runtime, _ = mint_session(stored)
+            if runtime is None:
+                self.error(request_id, 4007, "session not found")
+            elif params.get("request_id") is None or params.get("expected_revision") is None:
+                # The gateway refuses an unfenced write outright.
+                self.error(request_id, 4009, "mutation_identity_required")
+            else:
+                fence = session_fence(stored)
+                if int(params.get("expected_revision")) != fence[0]:
+                    self.error(request_id, 4009, "revision_conflict")
+                elif operation != "rename" and (
+                    params.get("expected_generation") is None
+                    or int(params.get("expected_generation")) != fence[1]
+                ):
+                    # Only a metadata edit skips the generation fence.
+                    self.error(request_id, 4009, "stale_generation")
+                else:
+                    fence[0] += 1
+                    receipt = {"session_id": runtime, "operation": operation, "revision": fence[0], "status": "ok"}
+                    if operation == "rewind":
+                        receipt["rewound_count"] = 1
+                        receipt["target_message"] = {"id": payload.get("target_message_id"), "content": ""}
+                    elif operation == "branch":
+                        receipt["branched_session_id"] = "branched-" + uuid.uuid4().hex[:6]
+                        receipt["copied_messages"] = 0
+                    elif operation == "rename":
+                        receipt["title"] = payload.get("title")
+                    self.result(request_id, receipt)
+        elif method == "subagent.tail":
+            # The run's own transcript, the way the gateway answers it.
+            self.result(request_id, {
+                "available": True,
+                "text": "讀取 plugins/advisor 的原始碼\n掃描 12 個檔案\n找到 3 個問題",
+                "truncated": False,
+            })
+        elif method == "subagent.steer":
+            # A steer is queued, not applied at once.
+            self.result(request_id, {"status": "queued"})
+        elif method == "subagent.interrupt":
+            self.result(request_id, {"found": True})
+        elif method == "session.worktrees":
+            # The branch each run worked in, the way the gateway reports it.
+            runtime = params.get("session_id") or ""
+            with LOCK:
+                roster = list(STATE["subagents"].get(runtime, []))
+            self.result(request_id, {
+                "worktrees": [
+                    {
+                        "path": "/Users/you/Documents/hermes_ios",
+                        "branch": "feature/subagent-shelf",
+                        "repo": "/Users/you/Documents/hermes_ios",
+                        "subagent_id": row.get("subagent_id"),
+                        "goal": row.get("goal"),
+                    }
+                    for row in roster
+                ],
+            })
+        elif method == "subagent.list":
+            # The roster the app polls as a safety net under the live frames.
+            # A session-scoped RPC takes the runtime id, never the stored key:
+            # the roster is keyed by the runtime id — the same id the live
+            # frames carried — so the poll and the events land in one place.
+            runtime = params.get("session_id") or ""
+            if not runtime:
+                self.error(request_id, 4001, "session not found")
+                return
+            with LOCK:
+                roster = list(STATE["subagents"].get(runtime, []))
+            self.result(request_id, {"subagents": roster, "delegations": []})
         elif method == "prompt.submit":
             stored = self.live_session(request_id, method, params)
             if stored is None:

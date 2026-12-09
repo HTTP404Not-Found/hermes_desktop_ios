@@ -34,6 +34,11 @@ final class HermesIOSUITests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// The titles the history groups carry. The month groups read "11月"
+    /// and "2025年11月", so they are not in this list — the age groups are
+    /// enough to tell a grouped list from a flat one.
+    private static let historyGroupTitles = ["今天稍早", "昨天", "本週", "上週", "本月"]
+
     private func shot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
@@ -854,6 +859,185 @@ final class HermesIOSUITests: XCTestCase {
         sleep(2)
     }
 
+    /// The subagent shelf above the composer.
+    ///
+    /// The frames arrive on their own channel, so the shelf is only there
+    /// once the gateway has announced a run. The mock that sends them runs on
+    /// its own port, so the other tests keep the plain composer.
+    func testSubagentShelfAppears() throws {
+        guard mockGatewayReachable(port: 8795) else {
+            throw XCTSkip("start the mock gateway with MOCK_SUBAGENTS=1")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8795", "-hermes.resetAuth", "1"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "the app never reached the shell")
+
+        send("跑一個子代理看看")
+
+        let shelf = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "個子代理")
+        ).firstMatch
+        XCTAssertTrue(shelf.waitForExistence(timeout: 20), "the subagent shelf never appeared")
+        shot("chat-subagent-shelf")
+    }
+
+    /// A background process the gateway reports is not prose: it is its own
+    /// expandable line.
+    func testBackgroundProcessCardShows() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openFixtureConversation()
+
+        let card = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Background Process")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "the background process card never appeared")
+        shot("chat-background-process")
+
+        // The card opens: the output is there to read.
+        card.tap()
+        let output = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "still part of the same process")
+        ).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 8), "the process output never appeared")
+        shot("chat-background-process-open")
+    }
+
+    /// A Markdown table is a table, not a wall of pipes.
+    func testMarkdownTableRenders() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openFixtureConversation()
+
+        // The seeded transcript carries a table; a table that fell back to
+        // plain text would still show the pipes.
+        let cell = app.staticTexts["嚴重度"].firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 15), "the table header is not on screen")
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "|---")).firstMatch.exists,
+            "the table fell back to plain text"
+        )
+        shot("chat-markdown-table")
+    }
+
+    /// The conversations are grouped by age, and each group can be folded away.
+    func testHistoryGroupsByAge() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8787", "-hermes.resetAuth", "1"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "the app never reached the shell")
+
+        let drawer = app.buttons["對話清單"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10), "the chat has no conversation menu")
+        drawer.tap()
+
+        // The mock's conversations are a few minutes, a few hours, a day and
+        // a month old, so they land in more than one titled group. Before the
+        // fix every past conversation fell into "today" and the list had one
+        // group. The newest run carries no title, the way the desktop's does
+        // not, so only the older ones are counted here.
+        let groups = historyGroupHeaders()
+        XCTAssertTrue(groups.firstMatch.waitForExistence(timeout: 10), "the history has no age group")
+        XCTAssertGreaterThan(groups.count, 1, "the history is still a single group")
+        shot("history-groups")
+    }
+
+    /// A group of conversations can be folded away, and the header stays.
+    func testHistoryGroupCollapses() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        app.terminate()
+        app.launchArguments = ["-hermes.serverURL", "http://127.0.0.1:8787", "-hermes.resetAuth", "1"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 40), "the app never reached the shell")
+
+        let drawer = app.buttons["對話清單"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10), "the chat has no conversation menu")
+        drawer.tap()
+
+        // The whole list, not a search: one conversation on its own is the
+        // untitled head, and a head has no header to tap.
+        let group = historyGroupHeaders().firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 10), "the history has no age group")
+        shot("history-group-open")
+
+        // Folding a group away hides the conversations under it and keeps the
+        // header. Counting the rows tells that happened, whichever group it
+        // was.
+        let before = conversationRowCount()
+        XCTAssertGreaterThan(before, 0, "the history holds no conversations")
+
+        group.tap()
+        let folded = conversationRowCount()
+        XCTAssertLessThan(folded, before, "folding the group away left its conversations on screen")
+        XCTAssertTrue(historyGroupHeaders().firstMatch.exists, "the group header disappeared")
+        shot("history-group-collapsed")
+
+        // And it opens again.
+        historyGroupHeaders().firstMatch.tap()
+        XCTAssertEqual(
+            conversationRowCount(),
+            before,
+            "unfolding the group did not bring its conversations back"
+        )
+    }
+
+    /// The group headers in the list: the fixed titles plus the month ones
+    /// ("11月", "2025年11月").
+    private func historyGroupHeaders() -> XCUIElementQuery {
+        app.buttons.matching(
+            NSPredicate(
+                format: "label IN %@ OR label MATCHES %@",
+                Self.historyGroupTitles,
+                "[0-9]{4}年[0-9]{1,2}月|[0-9]{1,2}月"
+            )
+        )
+    }
+
+    /// How many conversation rows the list holds, group headers left out.
+    private func conversationRowCount() -> Int {
+        app.buttons.matching(
+            NSPredicate(
+                format: "NOT (label IN %@ OR label MATCHES %@)",
+                Self.historyGroupTitles,
+                "[0-9]{4}年[0-9]{1,2}月|[0-9]{1,2}月"
+            )
+        ).count
+    }
+
+    /// The transcript follows a reply, but the reader can take over: scrolling
+    /// up leaves the reply alone and raises the way back.
+    func testTranscriptStopsFollowingWhenScrolledUp() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openFixtureConversation()
+
+        // The conversation is longer than the screen, so there is something to
+        // scroll away from.
+        app.swipeUp()
+        app.swipeUp()
+        sleep(1)
+
+        let jump = app.buttons["回到最新訊息"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 8), "scrolling up did not raise the way back to the latest")
+        shot("chat-scrolled-up")
+
+        // Tapping it returns to the bottom and re-arms the follow.
+        jump.tap()
+        XCTAssertFalse(
+            app.buttons["回到最新訊息"].waitForExistence(timeout: 2),
+            "the way back to the latest stayed up after tapping it"
+        )
+    }
+
     /// An existing conversation takes a new turn: the gateway resumes it under
     /// its stored key and the turn runs under the id it hands back.
     func testResumedSessionStreamsAReply() {
@@ -1099,6 +1283,122 @@ final class HermesIOSUITests: XCTestCase {
             }
             shot("files-\(section)")
         }
+    }
+
+    /// The element that carries `title` in its label, whatever kind of
+    /// control it is: a hub row is a link, a filter chip is a button, a
+    /// section label is a plain text.
+    private func element(with title: String) -> XCUIElement {
+        let exact = NSPredicate(format: "label == %@", title)
+        for candidate in [app.buttons.matching(exact).firstMatch, app.links.matching(exact).firstMatch, app.staticTexts.matching(exact).firstMatch] {
+            if candidate.exists { return candidate }
+        }
+        // A row that carries a title and a subtitle is labelled with both, so
+        // the title is the beginning of the label rather than the whole of
+        // it. A substring match would pick up another row's subtitle.
+        let begins = NSPredicate(format: "label BEGINSWITH %@", title)
+        for candidate in [app.buttons.matching(begins).firstMatch, app.links.matching(begins).firstMatch] {
+            if candidate.exists { return candidate }
+        }
+        return app.staticTexts.matching(exact).firstMatch
+    }
+
+    /// The list can reach every profile and the archived conversations on
+    /// their own — the desktop's archived view is a store of its own, and
+    /// the phone keeps that split.
+    func testSessionScopeShowsArchivedConversations() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("記錄")
+
+        let archived = app.buttons["已封存"].firstMatch
+        XCTAssertTrue(archived.waitForExistence(timeout: 10), "the list has no scope chips")
+        archived.tap()
+
+        // The mock keeps one archived conversation ("研究 SwiftUI 動畫曲線"),
+        // and it is the only one the archived scope answers with.
+        let row = app.staticTexts["研究 SwiftUI 動畫曲線"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the archived conversation never showed up")
+        shot("sessions-archived-scope")
+    }
+
+    /// The sort the desktop's sidebar offers, ranked on screen.
+    func testSessionOrderingMenuOffersTheDesktopOrders() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("記錄")
+
+        let more = app.buttons["更多動作"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "the list has no more menu")
+        more.tap()
+
+        let sort = app.buttons["排序"].firstMatch
+        XCTAssertTrue(sort.waitForExistence(timeout: 5), "the menu has no sort entry")
+        sort.tap()
+
+        for title in ["最近活動", "建立時間", "執行狀態", "詞元數", "花費"] {
+            XCTAssertTrue(
+                app.buttons[title].firstMatch.waitForExistence(timeout: 5),
+                "the sort menu has no \(title)"
+            )
+        }
+        shot("sessions-ordering-menu")
+    }
+
+    /// The diagnostics upload asks before anything leaves the machine.
+    func testDebugShareAsksForConsent() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("能力")
+
+        let hub = element(with: "指令中心")
+        XCTAssertTrue(hub.waitForExistence(timeout: 10), "the hub has no command centre")
+        hub.tap()
+
+        let maintenance = app.buttons["維護"].firstMatch
+        XCTAssertTrue(maintenance.waitForExistence(timeout: 8), "the command centre has no maintenance panel")
+        maintenance.tap()
+
+        let share = app.buttons["分享診斷資料"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 8), "the maintenance panel has no diagnostics upload")
+        share.tap()
+
+        let consent = app.alerts.firstMatch
+        XCTAssertTrue(consent.waitForExistence(timeout: 8), "the upload asked for no consent")
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "6 小時後自動刪除")).firstMatch.exists,
+            "the consent did not say how long the paste lives"
+        )
+        shot("command-centre-debug-share-consent")
+
+        // Nothing leaves the machine without the consent.
+        let cancel = consent.buttons["取消"]
+        if cancel.exists { cancel.tap() }
+    }
+
+    /// The Mixture-of-Agents editor is reachable from the model screen.
+    func testMoAEditorOpens() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("設定")
+
+        let model = element(with: "模型")
+        XCTAssertTrue(model.waitForExistence(timeout: 10), "the settings screen has no model page")
+        model.tap()
+
+        let entry = element(with: "混合代理")
+        XCTAssertTrue(entry.waitForExistence(timeout: 10), "the model screen has no Mixture-of-Agents entry")
+        entry.tap()
+
+        XCTAssertTrue(
+            app.staticTexts["彙整模型"].firstMatch.waitForExistence(timeout: 8),
+            "the Mixture-of-Agents editor did not open"
+        )
+        shot("settings-moa-editor")
     }
 
     func testSettingsScreens() {

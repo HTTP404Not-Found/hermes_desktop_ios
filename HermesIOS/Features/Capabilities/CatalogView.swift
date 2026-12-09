@@ -14,6 +14,10 @@ struct CatalogView: View {
     @State private var pendingKind: CatalogKind?
     @State private var visibleLimit = 40
     @State private var query = ""
+    /// Whether the screen browses the published catalogue or the live hub.
+    @State private var mode: CatalogBrowseMode = .catalogue
+    /// The hub result whose detail is open.
+    @State private var detailResult: SkillHubResult?
 
     private var accent: Color { settings.accent.fill }
 
@@ -24,17 +28,43 @@ struct CatalogView: View {
         }
         .navigationTitle("技能市集")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "搜尋技能或外掛")
+        .searchable(text: $query, prompt: Text(searchPrompt))
+        .onSubmit(of: .search) { submitSearch() }
         .onChange(of: query) { _, new in
+            // The catalogue's own filter answers every keystroke; the hub's
+            // search only answers a deliberate ask.
+            guard mode == .catalogue else { return }
             store.query = new
             visibleLimit = 40
         }
+        .onChange(of: mode) { _, next in
+            // The two faces share one field, so the filter follows the
+            // field when the reader comes back to the catalogue.
+            if next == .catalogue {
+                store.query = query
+                visibleLimit = 40
+            }
+        }
+        .onChange(of: store.hubSupport) { _, support in
+            // A gateway without the hub leaves nothing to browse there, so
+            // the reader goes back to the published catalogue.
+            if support == .unsupported, mode == .hub {
+                mode = .catalogue
+            }
+        }
         .toolbar { toolbar }
-        .task { await store.load(settings) }
+        .task {
+            async let probe: Void = store.probeHubSupport(settings)
+            await store.load(settings)
+            await probe
+        }
         .refreshable { await store.reload(settings) }
         .sheet(isPresented: $showFilters) {
             CatalogFilterSheet(store: store, resultCount: store.filtered.count)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $detailResult) { result in
+            SkillHubDetailSheet(result: result, store: store)
         }
         .confirmationDialog(
             "切換到技能目錄？",
@@ -72,6 +102,8 @@ struct CatalogView: View {
                 .padding(.horizontal, Metrics.gutter)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if mode == .hub, store.hubSupport != .unsupported {
+            hubList
         } else if store.filtered.isEmpty {
             emptyState
         } else {
@@ -79,8 +111,232 @@ struct CatalogView: View {
         }
     }
 
+    /// The live hub: the sources the gateway is connected to, the search
+    /// field, and the results.
+    ///
+    /// The hub is a separate face of the market, not another catalogue
+    /// shelf — its rows install by identifier, so they carry their own
+    /// actions.
+    private var hubList: some View {
+        List {
+            Section {
+                hubModePicker
+                    .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
+            Section {
+                hubSearchControls
+                    .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
+            if !store.hubSources.isEmpty {
+                Section {
+                    SkillHubSourcesRow(sources: store.hubSources)
+                        .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            if let error = store.hubErrorMessage {
+                Section {
+                    InlineBanner(kind: .error, title: "技能市集搜尋失敗", message: error)
+                        .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            if store.isSearchingHub {
+                Section {
+                    ProgressView("正在搜尋技能市集…")
+                        .font(Typo.callout)
+                        .foregroundStyle(Palette.textSecondary)
+                        .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            } else if store.hasSearchedHub {
+                Section {
+                    SkillHubSearchMeta(
+                        count: store.hubResults.count,
+                        milliseconds: store.hubSearchMilliseconds,
+                        sourceCounts: store.hubSourceCounts,
+                        timedOut: store.hubTimedOut
+                    )
+                    .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+            } else if !store.hubFeatured.isEmpty || !store.officialSkills.isEmpty {
+                hubLanding
+            }
+
+            if store.hasSearchedHub {
+                Section {
+                    if store.hubResults.isEmpty {
+                        EmptyStateView(
+                            systemImage: "magnifyingglass",
+                            title: "找不到符合的技能",
+                            message: "試試其他關鍵字。",
+                            actionTitle: nil,
+                            action: nil
+                        )
+                        .listRowInsets(EdgeInsets(top: 0, leading: Metrics.gutter, bottom: 0, trailing: Metrics.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(store.hubResults) { result in
+                            SkillHubResultRow(result: result, store: store) {
+                                detailResult = result
+                            }
+                            .listRowInsets(
+                                EdgeInsets(
+                                    top: Metrics.space2,
+                                    leading: Metrics.gutter,
+                                    bottom: Metrics.space2,
+                                    trailing: Metrics.gutter
+                                )
+                            )
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                } header: {
+                    Text("搜尋結果")
+                        .font(Typo.caption)
+                        .foregroundStyle(Palette.textTertiary)
+                        .textCase(.uppercase)
+                        .tracking(0.6)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .listSectionSpacing(Metrics.space3)
+    }
+
+    /// The hub's landing state: the index's featured skills and the
+    /// optional skills that ship with Hermes.
+    ///
+    /// The desktop shows the same before the reader searches, so the tab
+    /// proves itself the moment it is opened.
+    private var hubLanding: some View {
+        VStack(alignment: .leading, spacing: Metrics.space4) {
+            if !store.hubFeatured.isEmpty {
+                VStack(alignment: .leading, spacing: Metrics.space2) {
+                    SectionHeader(
+                        "精選技能",
+                        subtitle: store.hubIndexAvailable
+                            ? "來自 Hermes 索引 — 搜尋可以找到更多"
+                            : "來自已連接的來源"
+                    )
+                    ForEach(store.hubFeatured) { result in
+                        SkillHubResultRow(result: result, store: store) {
+                            detailResult = result
+                        }
+                    }
+                }
+            }
+
+            if !store.officialSkills.isEmpty {
+                VStack(alignment: .leading, spacing: Metrics.space2) {
+                    SectionHeader("官方選配技能")
+                    ForEach(store.officialSkills) { skill in
+                        SkillHubOfficialRow(skill: skill, store: store) {
+                            detailResult = SkillHubResult(
+                                name: skill.name,
+                                description: skill.description,
+                                source: "official",
+                                identifier: skill.identifier,
+                                trustLevel: "builtin",
+                                repo: nil,
+                                tags: skill.tags
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The switch between the published catalogue and the live hub.
+    ///
+    /// It is hidden on a gateway that does not serve the hub at all — the
+    /// catalogue is still perfectly usable there.
+    @ViewBuilder
+    private var hubModePicker: some View {
+        if store.hubSupport != .unsupported {
+            Picker("瀏覽模式", selection: $mode) {
+                ForEach(CatalogBrowseMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    /// The hub's search controls.
+    ///
+    /// The hub is asked for results on a deliberate ask — the return key in
+    /// the search field or this button — not on every keystroke, the way the
+    /// catalogue's own filter works.
+    private var hubSearchControls: some View {
+        HStack(spacing: Metrics.space2) {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("輸入關鍵字後按搜尋")
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(query)
+                    .font(Typo.ui)
+                    .foregroundStyle(Palette.textPrimary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            SecondaryButton(title: "搜尋", systemImage: "magnifyingglass") {
+                submitSearch()
+            }
+            .frame(width: 96)
+        }
+    }
+
+    /// Run the hub search. The catalogue's own text is never sent to the hub
+    /// by accident.
+    private func submitSearch() {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mode == .hub, !trimmed.isEmpty else { return }
+        Task { await store.searchHub(query: trimmed) }
+    }
+
+    private var searchPrompt: String {
+        mode == .hub ? "在技能市集搜尋（GitHub、官方、社群）…" : "搜尋技能或外掛"
+    }
+
     private var catalogueList: some View {
         List {
+            if let notice = store.hubUnsupportedNotice {
+                Section {
+                    InlineBanner(kind: .info, title: notice)
+                        .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            Section {
+                hubModePicker
+                    .listRowInsets(EdgeInsets(top: Metrics.space2, leading: Metrics.gutter, bottom: Metrics.space2, trailing: Metrics.gutter))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
             if !store.featured.isEmpty, query.isEmpty {
                 Section {
                     featuredCarousel

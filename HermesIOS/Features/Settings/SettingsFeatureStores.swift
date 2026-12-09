@@ -39,6 +39,126 @@ final class ConnectionSettingsStore {
         }
     }
 
+    /// What the gateway is doing with the saved Web Access config.
+    ///
+    /// The desktop's own phases
+    /// (apps/desktop/src/app/settings/web-access-settings.tsx, `phaseOf`):
+    /// the saved config and what the gateway serves can disagree, and that
+    /// difference is what the restart button is for.
+    enum WebAccessPhase: String {
+        /// The config turns it off, but the gateway still serves it.
+        case pendingOff
+        case off
+        case serving
+        /// The config turns it on, but the gateway has not applied it.
+        case pendingOn
+        case unavailable
+    }
+
+    var webAccessPhase: WebAccessPhase { Self.phase(of: webAccess) }
+
+    /// The phase of a Web Access state.
+    static func phase(of state: WebAccessChange?) -> WebAccessPhase {
+        guard let state else { return .off }
+        let enabled = state.enabled == true
+        let serving = state.resolvedState == "serving"
+        if !enabled { return serving ? .pendingOff : .off }
+        if serving, let url = state.resolvedUrl, let port = state.port,
+           URL(string: url)?.port == port {
+            return .serving
+        }
+        return state.resolvedState == "unavailable" ? .unavailable : .pendingOn
+    }
+
+    /// Do what the one button says: start, restart or stop.
+    func applyWebAccessChange() async {
+        switch webAccessPhase {
+        case .off:
+            await startWebAccess()
+        case .pendingOff, .pendingOn:
+            await restartWebAccess()
+        case .serving, .unavailable:
+            await stopWebAccess()
+        }
+    }
+
+    /// Turn the served web app on.
+    func startWebAccess() async {
+        isWorking = true
+        errorMessage = nil
+        notice = nil
+        defer { isWorking = false }
+        do {
+            webAccess = try await client.startWebAccess(mode: "lan")
+            notice = "已開啟 Web 存取。"
+        } catch {
+            errorMessage = HermesStore.describe(error)
+        }
+    }
+
+    /// Turn the served web app off.
+    func stopWebAccess() async {
+        isWorking = true
+        errorMessage = nil
+        notice = nil
+        defer { isWorking = false }
+        do {
+            webAccess = try await client.stopWebAccess()
+            notice = "已關閉 Web 存取。"
+        } catch {
+            errorMessage = HermesStore.describe(error)
+        }
+    }
+
+    /// Restart the gateway onto the saved Web Access config.
+    ///
+    /// A refused restart is not a failure: the saved config stays and
+    /// applies at the next gateway restart, so the pane says "restart
+    /// needed" instead of failing (the desktop does the same).
+    func restartWebAccess() async {
+        isWorking = true
+        errorMessage = nil
+        notice = nil
+        defer { isWorking = false }
+        do {
+            let change = try await client.restartWebAccess()
+            webAccess = change
+            guard change.restartStarted == true else {
+                notice = change.restartBusy == true
+                    ? "閘道器正在處理其他變更，設定已保留但尚未套用。"
+                    : "設定已保留，但閘道器這次沒有重新啟動，會在下次重新啟動時套用。"
+                return
+            }
+            await waitForRestart(pid: change.restartPid)
+        } catch {
+            errorMessage = HermesStore.describe(error)
+        }
+    }
+
+    /// Poll the status until the restarted gateway serves the saved config.
+    ///
+    /// Until the old gateway exits it still answers with what it served
+    /// before, so the wait is what tells the two apart (the desktop polls
+    /// every 1.5 seconds for up to 90 seconds).
+    private func waitForRestart(pid: Int?) async {
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let status = try? await client.webAccessState() else { continue }
+            webAccess = status
+            if let failure = status.restartFailure, failure.pid == pid {
+                errorMessage = failure.reason ?? "這次重新啟動閘道失敗了。"
+                return
+            }
+            let phase = Self.phase(of: status)
+            if phase != .pendingOn, phase != .pendingOff {
+                notice = "閘道器已經套用新的設定。"
+                return
+            }
+        }
+        notice = "閘道器還沒有套用新的設定，可以稍後再試一次。"
+    }
+
     /// Turn the served web app on or off.
     func toggleWebAccess() async {
         isWorking = true
@@ -233,6 +353,11 @@ final class ProviderSettingsStore {
 @Observable
 final class ModelSettingsStore {
     private(set) var auxiliary: SettingsAuxiliaryModels?
+    /// The model the gateway recommends for the provider in use.
+    private(set) var recommended: RecommendedDefaultModel?
+    /// The Mixture-of-Agents presets, for the summary row.
+    private(set) var moaPresets: [String] = []
+    private(set) var moaDefault: String?
     private(set) var isLoading = false
     private(set) var isWorking = false
     private(set) var errorMessage: String?
@@ -244,7 +369,14 @@ final class ModelSettingsStore {
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
     }
 
-    func load() async {
+    /// Load the screen's own data.
+    ///
+    /// `provider` is the provider in use: the gateway's recommendation for
+    /// a freshly-authenticated provider is asked for it
+    /// (apps/desktop/src/api/models.ts). That route and the MoA routes are
+    /// optional on older gateways, so a failure there leaves the rest of
+    /// the screen alone.
+    func load(provider: String? = nil) async {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -253,6 +385,20 @@ final class ModelSettingsStore {
         } catch {
             errorMessage = HermesStore.describe(error)
             auxiliary = nil
+        }
+
+        if let provider, !provider.isEmpty {
+            recommended = try? await client.recommendedDefaultModel(provider: provider)
+        } else {
+            recommended = nil
+        }
+
+        if let moa = try? await client.moaModels() {
+            moaPresets = (moa.presets ?? [:]).keys.sorted()
+            moaDefault = moa.defaultPreset
+        } else {
+            moaPresets = []
+            moaDefault = nil
         }
     }
 

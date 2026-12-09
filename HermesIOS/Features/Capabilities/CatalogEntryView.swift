@@ -51,6 +51,9 @@ struct CatalogEntryView: View {
                     if !entry.platforms.isEmpty {
                         listSection(title: "支援的平台", rows: entry.platforms)
                     }
+                    if let hubIdentifier = entry.hubIdentifier, store.hubSupport == .available {
+                        hubSection(identifier: hubIdentifier)
+                    }
                 }
                 .padding(Metrics.gutter)
             }
@@ -155,6 +158,49 @@ struct CatalogEntryView: View {
                             .foregroundStyle(Palette.textSecondary)
                     }
                 }
+            }
+        }
+    }
+
+    // MARK: - Hub
+
+    /// The skill's own SKILL.md and its security scan.
+    ///
+    /// The hub answers both by identifier, so a catalogue row that installs
+    /// from the hub can show the very same two readings before it is
+    /// installed.
+    @ViewBuilder
+    private func hubSection(identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.space3) {
+            SectionHeader("技能內容", subtitle: "安裝前先讀取內容並掃描")
+
+            HStack(spacing: Metrics.space2) {
+                SecondaryButton(title: "讀取 SKILL.md", systemImage: "doc.text") {
+                    Task { await store.loadHubPreview(identifier: identifier) }
+                }
+                SecondaryButton(title: "安全掃描", systemImage: "shield.lefthalf.filled") {
+                    Task { await store.runHubScan(identifier: identifier) }
+                }
+            }
+
+            if store.isLoadingPreview {
+                ProgressView("正在讀取 SKILL.md…")
+                    .font(Typo.callout)
+                    .foregroundStyle(Palette.textSecondary)
+            } else if let error = store.hubPreviewError {
+                InlineBanner(kind: .error, title: "讀不到技能內容", message: error)
+            } else if let preview = store.hubPreview, store.hubPreviewIdentifier == identifier {
+                SkillHubPreviewPanel(preview: preview)
+            }
+
+            if store.isScanning {
+                ProgressView("正在抓取並掃描技能…")
+                    .font(Typo.callout)
+                    .foregroundStyle(Palette.textSecondary)
+            } else if let error = store.hubScanError {
+                InlineBanner(kind: .error, title: "掃描失敗", message: error)
+            } else if let scan = store.hubScan, store.hubScanIdentifier == identifier {
+                SkillHubScanPanel(scan: scan)
             }
         }
     }

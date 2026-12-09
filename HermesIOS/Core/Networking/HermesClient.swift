@@ -396,18 +396,106 @@ actor HermesClient {
         return response.results ?? []
     }
 
-    /// The fenced write: the desktop reads a mutation snapshot first, then
-    /// carries its identity into the write.
+    /// The fenced write.
+    ///
+    /// The desktop reads the session's mutation snapshot first and carries
+    /// that precondition into the write
+    /// (apps/shared/src/session-http-mutations.ts), because the gateway
+    /// refuses an unfenced write outright — 409 `mutation_identity_required`
+    /// (`hermes_cli/web_server_sessions.py`). Without the identity, a
+    /// rename, pin, archive, read-mark or delete fails on a current gateway.
     func mutateSession(id: String, body: [String: HermesValue]) async throws {
         struct Ok: Decodable { var ok: Bool? }
-        let response: Ok = try await patch("/api/sessions/\(id.pathEscaped)", body: body)
+        var payload = body
+        if let identity = try await mutationIdentity(id: id) {
+            payload.merge(identity) { _, new in new }
+        }
+        let response: Ok = try await patch("/api/sessions/\(id.pathEscaped)", body: payload)
         _ = response
     }
 
+    /// The same write, with the identity in the query: the gateway reads a
+    /// delete's precondition from the URL, not from a body.
     func deleteSession(id: String) async throws {
         struct Ok: Decodable { var ok: Bool? }
-        let response: Ok = try await delete("/api/sessions/\(id.pathEscaped)")
+        var query: [URLQueryItem] = []
+        if let identity = try await mutationIdentity(id: id) {
+            for (name, value) in identity {
+                query.append(URLQueryItem(name: name, value: Self.queryValue(value)))
+            }
+        }
+        let response: Ok = try await delete("/api/sessions/\(id.pathEscaped)", query: query)
         _ = response
+    }
+
+    /// `GET /api/sessions/{id}/mutation-snapshot` — the precondition a write
+    /// carries.
+    func sessionMutationSnapshot(id: String) async throws -> SessionMutationSnapshot {
+        try await get("/api/sessions/\(id.pathEscaped)/mutation-snapshot")
+    }
+
+    /// The identity a write carries: a fresh request id and the revision the
+    /// snapshot read.
+    ///
+    /// `nil` means the gateway has no snapshot route at all — an older
+    /// backend that takes a plain write. A snapshot that exists but names no
+    /// session is an error, not a licence to write blind.
+    private func mutationIdentity(id: String) async throws -> [String: HermesValue]? {
+        let snapshot: SessionMutationSnapshot
+        do {
+            snapshot = try await sessionMutationSnapshot(id: id)
+        } catch {
+            // An older gateway answers the missing route with its own
+            // "not found" or with the dashboard's HTML. Both mean the route
+            // is absent, and such a gateway accepts a plain write — the
+            // desktop degrades to one on the same signal
+            // (apps/desktop/src/api/sessions.ts, `mutateSessionFenced`).
+            guard Self.isUnroutedSessionPath(error) else { throw error }
+            return nil
+        }
+        guard snapshot.exists == true else {
+            throw HermesError.missingCapability("這個對話的變更快照")
+        }
+        var identity: [String: HermesValue] = [
+            "request_id": .string(UUID().uuidString.lowercased()),
+            "expected_revision": .number(Double(snapshot.runtimeRevision ?? 0)),
+        ]
+        if let generation = snapshot.runtimeGeneration {
+            identity["expected_generation"] = .number(Double(generation))
+        }
+        return identity
+    }
+
+    /// A body value as the string a query parameter carries.
+    private static func queryValue(_ value: HermesValue) -> String {
+        switch value {
+        case .string(let text): return text
+        case .number(let number): return number == number.rounded() ? String(Int(number)) : String(number)
+        case .bool(let flag): return String(flag)
+        default: return ""
+        }
+    }
+
+    /// Whether a failed call proves the ROUTE is absent, rather than that the
+    /// call itself failed.
+    ///
+    /// The desktop's rule for routes with a path parameter
+    /// (apps/desktop/src/lib/gateway-rpc.ts, `isUnroutedRestPath`) only
+    /// trusts the backend's catch-all verdict, because a handler's own 404 —
+    /// an unknown session — never means the route is gone. A phone also has
+    /// to keep working against an older gateway, which takes a plain write,
+    /// so any 404 and the dashboard's HTML both count here.
+    static func isUnroutedSessionPath(_ error: Error) -> Bool {
+        guard let hermesError = error as? HermesError else { return false }
+        switch hermesError {
+        case .decoding:
+            // The dashboard's HTML where the API should be.
+            return true
+        case .server(let status, _):
+            return status == 404
+        default:
+            return false
+        }
     }
 
     // MARK: - Models

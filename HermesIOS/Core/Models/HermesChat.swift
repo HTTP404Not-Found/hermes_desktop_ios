@@ -191,6 +191,12 @@ struct HermesTurn: Identifiable, Hashable {
     var reasoning: String = ""
     var toolCalls: [HermesToolCall] = []
     var toolResults: [String: HermesToolResult] = [:]
+    /// The background process this turn reports, if it is one.
+    ///
+    /// The gateway marks such a message with `display_kind ==
+    /// "process_complete"`; the desktop draws it as an expandable line rather
+    /// than as ordinary text.
+    var backgroundProcess: HermesBackgroundProcess?
     var createdAt: Date = Date()
     var isStreaming: Bool = false
 
@@ -206,6 +212,7 @@ struct HermesTurn: Identifiable, Hashable {
         role = message.resolvedRole
         text = message.resolvedText
         reasoning = message.resolvedReasoning
+        backgroundProcess = HermesBackgroundProcess(message: message)
         createdAt = message.timestamp ?? Date()
 
         var calls: [HermesToolCall] = []

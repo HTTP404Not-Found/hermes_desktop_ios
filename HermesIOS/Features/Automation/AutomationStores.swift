@@ -363,6 +363,8 @@ final class MessagingStore {
 
     private(set) var platforms: [AutoPlatform] = []
     private(set) var available: [AutoCatalogPlatform] = []
+    /// The catalogue platform being installed, if any.
+    private(set) var busyCatalogID: String?
     private(set) var pendingPairing: [AutoPairingUser] = []
     private(set) var approvedPairing: [AutoPairingUser] = []
     private(set) var relay: [AutoRelayPlatform] = []
@@ -383,6 +385,36 @@ final class MessagingStore {
         guard !configured else { return }
         configured = true
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
+        // The catalogue install takes minutes, so it needs its own transport.
+        await MessagingCatalogREST.shared.configure(
+            baseURL: settings.normalizedServerURL,
+            apiKey: settings.apiKey
+        )
+    }
+
+    /// Install a platform from the messaging catalogue.
+    ///
+    /// The gateway clones the plugin and resolves its dependencies, so this
+    /// takes minutes (apps/desktop/src/api/messaging.ts).
+    func installFromCatalog(_ platform: AutoCatalogPlatform) async {
+        guard busyCatalogID == nil else { return }
+        busyCatalogID = platform.id
+        errorMessage = nil
+        notice = nil
+        defer { busyCatalogID = nil }
+        do {
+            let result = try await client.installMessagingCatalogPlatform(name: platform.id)
+            if result.ok {
+                notice = result.pluginName.map { "已安裝 \($0)。" } ?? "已安裝這個平台。"
+                await load()
+            } else {
+                errorMessage = result.error
+                    ?? result.installCommand.map { "安裝沒有完成：\($0)" }
+                    ?? "這個平台沒有安裝成功。"
+            }
+        } catch {
+            errorMessage = HermesStore.describe(error)
+        }
     }
 
     func load() async {
@@ -822,11 +854,15 @@ final class CommandCenterStore {
     private(set) var memory: MemoryStatus?
     private(set) var updateCheck: AutoUpdateCheck?
     private(set) var actionStatus: AutoActionStatus?
+    /// The shareable diagnostics the gateway uploaded, with its links.
+    private(set) var debugShare: DebugShareResponse?
 
     private(set) var isLoadingSessions = false
     private(set) var isLoadingSystem = false
     private(set) var isLoadingUsage = false
     private(set) var isLoadingMaintenance = false
+    private(set) var isSharingDebug = false
+    private(set) var debugShareError: String?
     private(set) var errorMessage: String?
     private(set) var notice: String?
     private(set) var usageDays = 30
@@ -838,6 +874,12 @@ final class CommandCenterStore {
         guard !configured else { return }
         configured = true
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
+        // The debug share waits for the paste service, so it has its own
+        // transport with the desktop's two-minute budget.
+        await OpsREST.shared.configure(
+            baseURL: settings.normalizedServerURL,
+            apiKey: settings.apiKey
+        )
     }
 
     // MARK: Panels
@@ -915,6 +957,24 @@ final class CommandCenterStore {
 
     func runBackup() async {
         await spawn { try await self.client.runBackup() }
+    }
+
+    /// Upload the allowlisted diagnostics summary and keep its links.
+    ///
+    /// The desktop asks for consent before the upload and only then calls
+    /// the route (apps/desktop/src/app/command-center/maintenance.tsx), so
+    /// this is called after the reader agreed.
+    func shareDebug() async {
+        isSharingDebug = true
+        debugShareError = nil
+        debugShare = nil
+        defer { isSharingDebug = false }
+        do {
+            debugShare = try await OpsREST.shared.debugShare()
+            notice = "診斷報告已上傳。"
+        } catch {
+            debugShareError = HermesStore.describe(error)
+        }
     }
 
     func runCurator() async {

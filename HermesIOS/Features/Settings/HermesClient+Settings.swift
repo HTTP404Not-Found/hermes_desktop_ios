@@ -421,6 +421,13 @@ extension HermesClient {
         try await get("/api/webapp-access/status")
     }
 
+    /// `POST /api/webapp-access/restart` — restart the gateway onto the
+    /// saved Web Access config, and nothing else.
+    /// Desktop: `api/webapp-access.ts` → `restartWebAccess`.
+    func restartWebAccess() async throws -> WebAccessChange {
+        try await post("/api/webapp-access/restart")
+    }
+
     // MARK: - Desktop plugins
 
     /// `GET /api/desktop-plugins/root` — the folder the gateway hosts the

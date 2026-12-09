@@ -33,6 +33,16 @@ start_mock() {
   port="$1"; shift
   env "$@" MOCK_PORT="$port" python3 scripts/mock-gateway.py > "/tmp/mock-$port.log" 2>&1 &
   sleep 1.5
+  # A gateway that could not bind leaves someone else answering on that port,
+  # and every test would quietly run against a stale one. The log says which
+  # happened: a gateway that came up prints its banner, one that failed to
+  # bind leaves a traceback behind. Asking the port is not enough — whatever
+  # holds it answers just as well.
+  if ! grep -q "mock Hermes gateway on" "/tmp/mock-$port.log"; then
+    echo "mock gateway on port $port did not start:" >&2
+    tail -5 "/tmp/mock-$port.log" >&2
+    exit 1
+  fi
 }
 
 start_mock 8787
@@ -40,6 +50,11 @@ start_mock 8799 MOCK_AUTH=1 MOCK_AUTH_HIDE=1
 start_mock 8797 MOCK_AUTH=1 MOCK_DENY_CAPABILITIES=1 MOCK_DEPLOYMENT_TOKEN=t
 start_mock 8798 MOCK_AUTH=1 MOCK_FLAKY_BEARER=1 MOCK_SIGNED_IN_TOKEN=flaky-token
 start_mock 8796 MOCK_WHOLE_REPLY=1
+# One gateway that also sends the gateway's subagent frames, so the shelf
+# above the composer can be exercised. It is a separate port because the
+# block it raises sits above the composer and would move the controls the
+# other tests look for.
+start_mock 8795 MOCK_SUBAGENTS=1
 
 xcodebuild test \
   -project HermesIOS.xcodeproj \

@@ -28,6 +28,7 @@ struct ModelSettingsView: View {
             mainSection
             fallbackSection
             auxiliarySection
+            moaSection
             reasoningSection
             contextSection
         }
@@ -78,7 +79,7 @@ struct ModelSettingsView: View {
 
     private func load() async {
         await config.load()
-        await models.load()
+        await models.load(provider: store.modelInfo?.provider)
         if store.modelProviders.isEmpty {
             await store.loadModelInfo()
         }
@@ -111,6 +112,29 @@ struct ModelSettingsView: View {
                 )
             }
 
+            if let recommended = models.recommended,
+               let model = recommended.model, !model.isEmpty {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("建議的預設模型")
+                        Text(recommended.freeTier == true ? "\(model)（免費層）" : model)
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                    Spacer()
+                    Button("使用") {
+                        Task {
+                            await applyMain(
+                                provider: recommended.provider ?? store.modelInfo?.provider ?? "",
+                                model: model
+                            )
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
             if let notice = models.notice {
                 Text(notice)
                     .font(Typo.meta)
@@ -121,6 +145,39 @@ struct ModelSettingsView: View {
         } footer: {
             Text("切換模型會套用到之後新開的對話；進行中的對話請用對話中的 /model 指令。")
         }
+    }
+
+    // MARK: - Mixture of agents
+
+    private var moaSection: some View {
+        Section {
+            NavigationLink {
+                ModelMoAView()
+            } label: {
+                HStack {
+                    Text("混合代理")
+                    Spacer()
+                    Text(moaSummary)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textTertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.textTertiary)
+                }
+            }
+        } header: {
+            SettingsSectionLabel(title: "混合代理")
+        } footer: {
+            Text("讓幾個模型各自回答，再由一個模型彙整成最終答案。")
+        }
+    }
+
+    private var moaSummary: String {
+        guard !models.moaPresets.isEmpty else { return "尚未設定" }
+        if let name = models.moaDefault, !name.isEmpty {
+            return "\(models.moaPresets.count) 組 · 預設 \(name)"
+        }
+        return "\(models.moaPresets.count) 組"
     }
 
     private var mainModelLabel: String {

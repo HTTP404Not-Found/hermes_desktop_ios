@@ -51,6 +51,9 @@ struct OAuthSignInSheet: View {
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var pollTask: Task<Void, Never>?
+    /// The free tier's handoff, when the sign-in started one.
+    @State private var handoff: NousHandoffStatus?
+    @State private var handoffTask: Task<Void, Never>?
 
     private var isApproved: Bool { status?.isApproved == true }
 
@@ -61,6 +64,7 @@ struct OAuthSignInSheet: View {
                 if let start, start.isDeviceCode {
                     codeSection(start)
                 }
+                handoffSection
                 actionSection
             }
             .listStyle(.insetGrouped)
@@ -76,8 +80,15 @@ struct OAuthSignInSheet: View {
             }
             .task {
                 await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
+                await NousHandoffREST.shared.configure(
+                    baseURL: settings.normalizedServerURL,
+                    apiKey: settings.apiKey
+                )
             }
-            .onDisappear { pollTask?.cancel() }
+            .onDisappear {
+                pollTask?.cancel()
+                handoffTask?.cancel()
+            }
         }
     }
 
@@ -159,6 +170,30 @@ struct OAuthSignInSheet: View {
         }
     }
 
+    /// The free tier's handoff, when the sign-in started one.
+    @ViewBuilder
+    private var handoffSection: some View {
+        if let handoff {
+            Section {
+                ForEach(handoff.lines ?? [], id: \.self) { line in
+                    Text(line)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+                if handoff.isMoving {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在把免費層的應用搬到這個帳號…")
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textSecondary)
+                    }
+                }
+            } header: {
+                SettingsSectionLabel(title: "免費層搬移")
+            }
+        }
+    }
+
     private var actionSection: some View {
         Section {
             if isApproved {
@@ -233,6 +268,14 @@ struct OAuthSignInSheet: View {
                     status = response
                     if response.isApproved {
                         isWorking = false
+                        // A Nous sign-in can leave a handoff behind: the free
+                        // tier's apps moving to the account that replaced it.
+                        if let handoff = response.handoffStatus, handoff.isMoving {
+                            self.handoff = handoff
+                            followHandoff(handoff)
+                        } else if let handoff = response.handoffStatus {
+                            self.handoff = handoff
+                        }
                         return
                     }
                     if let error = response.errorMessage, !error.isEmpty {
@@ -251,6 +294,40 @@ struct OAuthSignInSheet: View {
                     return
                 }
                 try? await Task.sleep(for: .seconds(max(1, interval)))
+            }
+        }
+    }
+
+    /// Follow the free tier's handoff while it moves.
+    ///
+    /// The desktop asks the gateway with the token it already shows, and the
+    /// answer comes back as soon as that token changes
+    /// (apps/desktop/src/store/free-tier-sign-in.ts). A failed read keeps the
+    /// last answer up and backs off; after four failures it stops asking.
+    private func followHandoff(_ current: NousHandoffStatus) {
+        handoffTask?.cancel()
+        handoffTask = Task {
+            var status = current
+            var failures = 0
+            while !Task.isCancelled, status.isMoving {
+                let asked = Date()
+                do {
+                    status = try await NousHandoffREST.shared.handoffStatus(since: status.updatedAt)
+                    failures = 0
+                } catch {
+                    failures += 1
+                    if failures > 4 { return }
+                    try? await Task.sleep(for: .seconds(2 << failures))
+                    continue
+                }
+                handoff = status
+                if !status.isMoving { return }
+                // The gateway may answer at once, so the loop never asks
+                // again sooner than two seconds.
+                let elapsed = Date().timeIntervalSince(asked)
+                if elapsed < 2 {
+                    try? await Task.sleep(for: .seconds(2 - elapsed))
+                }
             }
         }
     }

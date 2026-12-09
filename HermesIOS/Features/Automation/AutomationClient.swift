@@ -147,6 +147,61 @@ extension HermesClient {
         try await post("/api/messaging/platforms/\(id.pathEscaped)/test")
     }
 
+    // MARK: Telegram quick setup — apps/desktop/src/api/messaging.ts
+
+    /// Ask the pairing service for a Telegram bot.
+    ///
+    /// The desktop's "Quick setup" (apps/desktop/src/app/messaging/telegram-qr-setup.tsx)
+    /// shows the returned QR and waits for Telegram to confirm it.
+    func startTelegramOnboarding(botName: String? = nil) async throws -> TelegramOnboardingStart {
+        var body: [String: HermesValue] = [:]
+        if let botName, !botName.isEmpty {
+            body["bot_name"] = .string(botName)
+        }
+        return try await post("/api/messaging/telegram/onboarding/start", body: body)
+    }
+
+    /// Where the pairing stands.
+    func telegramOnboardingStatus(pairingID: String) async throws -> TelegramOnboardingStatus {
+        do {
+            return try await get("/api/messaging/telegram/onboarding/\(pairingID.pathEscaped)")
+        } catch {
+            // A pairing that expired or was claimed answers 410, and that is
+            // final: the reader has to start a new one.
+            if Self.isTerminalTelegramError(error) {
+                throw TelegramOnboardingError.expired
+            }
+            throw error
+        }
+    }
+
+    /// Write the token and the allowlist, and let the gateway restart itself.
+    func applyTelegramOnboarding(pairingID: String, allowedUserIDs: [String]) async throws -> TelegramOnboardingApply {
+        let body: [String: HermesValue] = [
+            "allowed_user_ids": .array(allowedUserIDs.map { .string($0) }),
+        ]
+        return try await post("/api/messaging/telegram/onboarding/\(pairingID.pathEscaped)/apply", body: body)
+    }
+
+    /// Give up on a pairing.
+    func cancelTelegramOnboarding(pairingID: String) async throws {
+        struct Ok: Decodable { var ok: Bool? }
+        let response: Ok = try await delete("/api/messaging/telegram/onboarding/\(pairingID.pathEscaped)")
+        _ = response
+    }
+
+    /// A 410 means the pairing is gone for good (expired or claimed).
+    static func isTerminalTelegramError(_ error: Error) -> Bool {
+        if case HermesError.server(let status, _) = error {
+            return status == 410
+        }
+        let message = (error as? HermesError)?.errorDescription ?? String(describing: error)
+        return message.contains("410")
+            && (message.lowercased().contains("expired")
+                || message.lowercased().contains("claimed")
+                || message.lowercased().contains("gone"))
+    }
+
     /// The accounts linked to the shared bot, per platform.
     func relayLinks() async throws -> [AutoRelayPlatform] {
         struct Response: Decodable { var platforms: [AutoRelayPlatform]? }

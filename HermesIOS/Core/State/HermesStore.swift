@@ -78,6 +78,35 @@ final class HermesStore {
     // Loading
     private(set) var isLoadingSessions = false
     private(set) var isLoadingCapabilities = false
+    /// How many conversations the list holds.
+    ///
+    /// The desktop keeps a window on the list and grows it as the reader
+    /// reaches the end (apps/desktop/src/store/layout.ts,
+    /// `SIDEBAR_SESSIONS_PAGE_SIZE`).
+    @ObservationIgnored private var sessionsLimit = HermesStore.sessionsPageSize
+    /// How many conversations one page holds.
+    static let sessionsPageSize = 50
+    /// The conversations the sessions screen shows when it covers every
+    /// profile, or only the archived ones.
+    ///
+    /// The desktop's archived view is its own store
+    /// (apps/desktop/src/store/sidebar-archive.ts) and the sidebar's recents
+    /// do not change when it is opened. The phone keeps the same split:
+    /// `sessions` is the profile the gateway is serving — the chat drawer,
+    /// the session picker and the chat all read it — and this is the wider
+    /// list the sessions screen reads on its own.
+    private(set) var scopedSessions: [SessionInfo] = []
+    /// How many conversations the wider list holds.
+    @ObservationIgnored private var scopedSessionsLimit = HermesStore.sessionsPageSize
+
+    // Subagents
+    /// The subagent roster of every session that has one.
+    ///
+    /// The desktop keeps one roster per session
+    /// (`store/subagents.ts`, `$subagentsBySession`) so a roster outlives the
+    /// turn that spawned it and a switch between sessions shows the right
+    /// runs. The phone keeps the same shape.
+    private(set) var subagentRosters: [String: HermesSubagentRoster] = [:]
 
     /// The sign-in state for a gateway that requires one.
     let auth = HermesAuth()
@@ -92,6 +121,17 @@ final class HermesStore {
     @ObservationIgnored private var isRecoveringSession = false
     @ObservationIgnored private var lastRecoveryAttempt: Date?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var subagentTask: Task<Void, Never>?
+    @ObservationIgnored private var subagentPollTask: Task<Void, Never>?
+    /// Counts the subagent subscriptions, so an old one knows it no longer
+    /// owns the slot when the socket drops and reconnects.
+    @ObservationIgnored private var subagentGeneration = 0
+    /// The branch each run worked in, keyed by session, then by the run's id.
+    ///
+    /// The desktop keeps these per session
+    /// (apps/desktop/src/store/session-worktrees.ts) and shows the branch
+    /// beside the run that has one.
+    private(set) var subagentBranches: [String: [String: String]] = [:]
     @ObservationIgnored private var promptTask: Task<Void, Never>?
     @ObservationIgnored private var settlementTask: Task<Void, Never>?
 
@@ -100,6 +140,154 @@ final class HermesStore {
         var outputTokens = 0
         var costUSD: Double = 0
         var totalTokens: Int { inputTokens + outputTokens }
+    }
+
+    // MARK: - Subagents
+
+    /// The roster of the session that is on screen.
+    func subagentRoster(for sessionID: String?) -> HermesSubagentRoster {
+        guard let sessionID else { return HermesSubagentRoster() }
+        return subagentRosters[sessionID] ?? HermesSubagentRoster()
+    }
+
+    /// Subscribe to the gateway's subagent frames.
+    ///
+    /// The frames arrive on their own channel: a subagent can outlive the turn
+    /// that spawned it, so they cannot ride the turn's event stream. The
+    /// desktop subscribes once per session.
+    func listenForSubagents() {
+        guard subagentTask == nil else { return }
+        subagentGeneration &+= 1
+        let generation = subagentGeneration
+        subagentTask = Task { [weak self] in
+            guard let self else { return }
+            let frames = await socket.subagentEvents()
+            for await frame in frames {
+                guard !Task.isCancelled else { return }
+                apply(frame)
+            }
+            // The socket finished the stream — it dropped or failed. This
+            // subscription hands the slot back so a later reconnect can take
+            // it. A newer subscription owns it now, and this one steps aside.
+            guard self.subagentGeneration == generation else { return }
+            self.subagentTask = nil
+        }
+    }
+
+    /// Take a fresh subscription when the slot is free.
+    ///
+    /// The socket finishes the subagent stream when it drops, and every RPC
+    /// reconnects it — so the roster poll below notices the empty slot and
+    /// takes a new subscription on the socket that is up now. Without this
+    /// the shelf would stay empty for the rest of the session after a single
+    /// dropped connection.
+    private func resumeSubagentsIfNeeded() {
+        guard subagentTask == nil else { return }
+        subagentGeneration &+= 1
+        listenForSubagents()
+    }
+
+    /// Start the subscription and the roster poll from scratch.
+    private func restartSubagents() {
+        subagentGeneration &+= 1
+        subagentTask?.cancel()
+        subagentTask = nil
+        listenForSubagents()
+        startSubagentPolling()
+    }
+
+    /// Poll the roster as a safety net under the live frames.
+    ///
+    /// The desktop polls every five seconds
+    /// (apps/desktop/src/app/chat/composer/status-stack/use-subagent-snapshot.ts:75)
+    /// so a run that started on another surface, or a frame the socket
+    /// missed, still shows up.
+    private func startSubagentPolling() {
+        subagentPollTask?.cancel()
+        subagentPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                await self?.refreshSubagents()
+            }
+        }
+    }
+
+    /// Fold one subagent frame into its session's roster.
+    private func apply(_ frame: HermesSubagentEvent) {
+        var roster = subagentRosters[frame.sessionID] ?? HermesSubagentRoster()
+        guard roster.apply(frame) else { return }
+        subagentRosters[frame.sessionID] = roster
+    }
+
+    /// Ask the gateway for the session's roster.
+    ///
+    /// The live frames are the primary source; the snapshot is the safety net
+    /// that catches a run the socket missed. The desktop polls it every five
+    /// seconds.
+    func refreshSubagents() async {
+        guard let sessionID = runtimeSessionID ?? currentSessionID else { return }
+        guard let snapshot = try? await socket.subagentList(sessionID: sessionID) else { return }
+        // That call reconnects a socket that had dropped. The subagent stream
+        // died with the old one, so take a new subscription on the socket
+        // that is up now — otherwise the live frames would stay lost for the
+        // rest of the session.
+        resumeSubagentsIfNeeded()
+        // The branch each run worked in. The desktop polls it on its own
+        // clock; here it rides along with the roster poll.
+        if let branches = try? await socket.sessionWorktrees(sessionID: sessionID) {
+            subagentBranches[sessionID] = branches
+        }
+        var roster = subagentRosters[sessionID] ?? HermesSubagentRoster()
+        guard roster.reconcile(children: snapshot.subagents, failedDelegations: snapshot.delegations) else { return }
+        subagentRosters[sessionID] = roster
+    }
+
+    /// The tail of a subagent's own transcript.
+    ///
+    /// The desktop asks for it over the `subagent.tail` RPC and shows the last
+    /// 16 KB.
+    func subagentTranscript(_ subagentID: String, sessionID: String) async -> (text: String, truncated: Bool)? {
+        guard let result = try? await socket.call(
+            "subagent.tail",
+            params: ["session_id": .string(sessionID), "subagent_id": .string(subagentID)]
+        ) else { return nil }
+        guard let fields = result.object, fields["available"]?.bool == true else { return nil }
+        let text = fields["text"]?.string ?? ""
+        let truncated = fields["truncated"]?.bool ?? false
+        return (String(text.suffix(16384)), truncated)
+    }
+
+    /// Send a subagent a direction while it works.
+    ///
+    /// The desktop queues the steer and says so; a refused request is
+    /// reported, never assumed to have landed.
+    @discardableResult
+    func steerSubagent(_ subagentID: String, text: String, sessionID: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard let result = try? await socket.call(
+            "subagent.steer",
+            params: [
+                "session_id": .string(sessionID),
+                "subagent_id": .string(subagentID),
+                "text": .string(trimmed),
+            ]
+        ) else { return false }
+        return result.object?["status"]?.string == "queued"
+    }
+
+    /// Stop a running subagent.
+    @discardableResult
+    func interruptSubagent(_ subagentID: String, sessionID: String) async -> Bool {
+        guard let result = try? await socket.call(
+            "subagent.interrupt",
+            params: [
+                "session_id": .string(sessionID),
+                "subagent_id": .string(subagentID),
+            ]
+        ) else { return false }
+        return result.object?["found"]?.bool == true
     }
 
     // MARK: - Lifecycle
@@ -143,6 +331,10 @@ final class HermesStore {
             // session's pending prompts arrive without a first message.
             try? await socket.connect()
             isSocketConnected = await socket.isConnected
+            // The subagent frames arrive on their own channel; the roster
+            // poll below is the safety net that catches a run the socket
+            // missed.
+            restartSubagents()
             await loadAll()
         } catch {
             connection = .failed(Self.describe(error))
@@ -193,6 +385,7 @@ final class HermesStore {
             serverStatus = status
             connection = .connected
             try? await socket.connect()
+            restartSubagents()
             await loadAll()
         } catch {
             connection = .failed(Self.describe(error))
@@ -234,15 +427,107 @@ final class HermesStore {
 
     // MARK: - Sessions
 
+    /// What the conversation list covers.
+    ///
+    /// The desktop's sidebar shows the profile the gateway is serving, and
+    /// its archived view reaches every profile
+    /// (apps/desktop/src/store/sidebar-archive.ts) — the unified list is
+    /// what makes both reachable from a phone.
+    enum SessionScope: String, CaseIterable, Identifiable {
+        /// The profile the gateway is serving.
+        case active
+        /// Every profile on the machine.
+        case all
+        /// The archived conversations, across every profile.
+        case archived
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .active: return "目前設定檔"
+            case .all: return "全部設定檔"
+            case .archived: return "已封存"
+            }
+        }
+
+        /// What the gateway is asked for: the archived ones, or the rest.
+        var archived: String {
+            self == .archived ? "only" : "exclude"
+        }
+
+        /// Whether the list has to come from the unified route.
+        var isUnified: Bool { self != .active }
+    }
+
+    /// What the conversation list covers.
+    var sessionScope: SessionScope = .active
+
     func loadSessions() async {
         isLoadingSessions = true
         defer { isLoadingSessions = false }
         do {
-            let page = try await client.sessions(limit: 60)
+            // The profile the gateway is serving. The chat drawer, the
+            // session picker and the chat itself read this one, so it never
+            // changes shape.
+            let page = try await client.sessions(limit: sessionsLimit)
             sessions = page.sessions ?? []
+
+            // The sessions screen can also cover every profile, or only the
+            // archived conversations. That list comes from the unified
+            // route (/api/profiles/sessions), which reads every profile's
+            // store in one request.
+            if sessionScope.isUnified {
+                let unified = try await client.allProfileSessions(
+                    limit: scopedSessionsLimit,
+                    archived: sessionScope.archived,
+                    profile: "all"
+                )
+                scopedSessions = unified.sessions ?? []
+            }
         } catch {
             lastError = Self.describe(error)
         }
+    }
+
+    /// Load one page more of the conversation list.
+    ///
+    /// The desktop keeps a window on the list and grows it when the reader
+    /// reaches the end, so the older conversations are there when they are
+    /// looked for (apps/desktop/src/store/layout.ts, `bumpSessionsLimit`).
+    /// Without it the history would stop at the first page and the older
+    /// groups would never fill.
+    ///
+    /// The window only grows while a page comes back full: a short page means
+    /// the list has reached its end, and asking for more would only grow the
+    /// limit for nothing.
+    func loadMoreSessions() async {
+        guard !isLoadingSessions else { return }
+        guard sessions.count >= sessionsLimit else { return }
+        sessionsLimit += Self.sessionsPageSize
+        await loadSessions()
+    }
+
+    /// Grow the window when the reader reached the end of the list.
+    ///
+    /// Only the last conversation in the list can trigger it, so scrolling
+    /// through the middle of the list asks for nothing.
+    func loadMoreSessionsIfNeeded(after id: String, scope: SessionScope = .active) async {
+        if scope.isUnified {
+            guard scopedSessions.last?.id == id else { return }
+            await loadMoreScopedSessions()
+            return
+        }
+        guard sessions.last?.id == id else { return }
+        await loadMoreSessions()
+    }
+
+    /// The same for the wider list.
+    private func loadMoreScopedSessions() async {
+        guard !isLoadingSessions else { return }
+        guard scopedSessions.count >= scopedSessionsLimit else { return }
+        scopedSessionsLimit += Self.sessionsPageSize
+        await loadSessions()
     }
 
     func openSession(_ session: SessionInfo) async {
@@ -296,6 +581,7 @@ final class HermesStore {
         do {
             try await client.deleteSession(id: session.id)
             sessions.removeAll { $0.id == session.id }
+            scopedSessions.removeAll { $0.id == session.id }
             if currentSessionID == session.id {
                 currentSessionID = nil
                 runtimeSessionID = nil
@@ -312,6 +598,9 @@ final class HermesStore {
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
                 sessions[index].pinned = pinned
             }
+            if let index = scopedSessions.firstIndex(where: { $0.id == session.id }) {
+                scopedSessions[index].pinned = pinned
+            }
         } catch {
             lastError = Self.describe(error)
         }
@@ -321,6 +610,7 @@ final class HermesStore {
         do {
             try await client.mutateSession(id: session.id, body: ["archived": .bool(archived)])
             sessions.removeAll { $0.id == session.id }
+            scopedSessions.removeAll { $0.id == session.id }
         } catch {
             lastError = Self.describe(error)
         }
@@ -372,6 +662,16 @@ final class HermesStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
         let files = pendingFiles
+        // A command the phone runs itself is an operation, not a prompt — and
+        // /stop must interrupt a running turn, so it is checked before the busy
+        // guard. Only bare text qualifies: an operation and an attachment never
+        // mix.
+        if !trimmed.isEmpty, images.isEmpty, files.isEmpty,
+           let command = SlashCommand.parse(trimmed) {
+            draft = ""
+            await runSlash(command)
+            return
+        }
         guard (!trimmed.isEmpty || !images.isEmpty || !files.isEmpty), !isStreaming else { return }
 
         // An attachment with no words still has to say something: that row is
@@ -809,6 +1109,7 @@ final class HermesStore {
         }
         lastError = nil
         try? await socket.connect()
+        restartSubagents()
         await loadAll()
     }
 
@@ -911,5 +1212,262 @@ final class HermesStore {
             return hermesError.errorDescription ?? "未知錯誤"
         }
         return error.localizedDescription
+    }
+}
+
+// MARK: - Slash commands the phone runs itself
+
+extension HermesStore {
+    /// Run a command the phone handles without asking the agent.
+    ///
+    /// Each maps onto the operation the gateway's own slash table names
+    /// (hermes_cli/gateway_chat_commands.py, VIEW_ROUTES): /stop is an
+    /// interrupt, /title a rename, /undo and /retry a rewind, /compress a
+    /// compression, /branch a branch, /model a switch. Typed into the composer
+    /// they are operations, not text.
+    func runSlash(_ command: SlashCommand) async {
+        switch command {
+        case .stop:
+            await interruptTurn()
+            slashNote("已送出停止。")
+
+        case .newSession:
+            startNewSession()
+            slashNote("已開新對話。")
+
+        case .title(let name):
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有存到閘道器上，先送一則訊息再命名。")
+                return
+            }
+            guard let name, !name.isEmpty else {
+                slashNote("用法：/title 對話名稱")
+                return
+            }
+            await slashMutate(operation: "rename", payload: ["title": .string(name)], sessionID: sessionID, reloadTranscript: false)
+            await loadSessions()
+
+        case .undo(let turnsBack):
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有開始，沒有可撤銷的回合。")
+                return
+            }
+            guard let target = await userTurnMessage(turnsBack: turnsBack),
+                  let rowID = durableRowID(target) else {
+                slashNote("找不到第 \(turnsBack) 個使用者回合。")
+                return
+            }
+            await slashMutate(operation: "rewind", payload: ["target_message_id": .number(Double(rowID))], sessionID: sessionID, reloadTranscript: true)
+
+        case .retry:
+            guard !isStreaming else {
+                slashNote("正在回應中，等這一輪結束再重試。")
+                return
+            }
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有開始，沒有可重試的回合。")
+                return
+            }
+            guard let target = await userTurnMessage(turnsBack: 1),
+                  let rowID = durableRowID(target) else {
+                slashNote("沒有可重送的使用者回合。")
+                return
+            }
+            let resend = target.resolvedText
+            guard !resend.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                slashNote("上一回合沒有可重送的文字。")
+                return
+            }
+            let rewound = await slashMutate(operation: "rewind", payload: ["target_message_id": .number(Double(rowID))], sessionID: sessionID, reloadTranscript: true)
+            // Only a rewind that landed is retried: a refused one has already
+            // been reported, and resending after it would duplicate the turn.
+            guard rewound else { return }
+            draft = ""
+            await send(resend)
+
+        case .compress(let preview, let keepLast):
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有開始，沒有可壓縮的脈絡。")
+                return
+            }
+            var payload: [String: HermesValue] = [:]
+            if preview { payload["preview"] = .bool(true) }
+            if let keepLast {
+                payload["partial"] = .bool(true)
+                payload["keep_last"] = .number(Double(keepLast))
+            }
+            await slashMutate(operation: "compress", payload: payload, sessionID: sessionID, reloadTranscript: true)
+
+        case .branch:
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有開始，沒有可分支的內容。")
+                return
+            }
+            // The gateway's branch copies the transcript as it stands; it
+            // carries no title (the desktop sends an empty payload), so the
+            // branched session is named by the gateway, not here.
+            await slashMutate(operation: "branch", payload: [:], sessionID: sessionID, reloadTranscript: false)
+            await loadSessions()
+
+        case .model(let name):
+            guard !name.isEmpty else {
+                slashNote("用法：/model 模型名稱，或到設定與模型切換。")
+                return
+            }
+            guard let sessionID = liveSessionID else {
+                slashNote("這個對話還沒有開始，先到設定與模型切換。")
+                return
+            }
+            await slashMutate(operation: "model", payload: ["model": .string(name)], sessionID: sessionID, reloadTranscript: false)
+
+        case .help:
+            slashNote(Self.slashHelp)
+        }
+    }
+
+    /// What the phone runs itself.
+    static let slashHelp = """
+    手機自己執行的指令：/stop 停止、/new 開新對話、/title 名稱、/undo [N] 撤銷、
+    /retry 重試上一回合、/compress [--preview] [here N] 壓縮脈絡、/branch 分支、
+    /model 模型名稱、/help。其餘指令由閘道器或模型處理，直接送出即可。
+    """
+
+    /// The live session id, or the stored one when nothing has run yet.
+    private var liveSessionID: String? { runtimeSessionID ?? currentSessionID }
+
+    /// Does this text name a command the phone runs itself?
+    func handlesSlash(_ text: String) -> Bool {
+        SlashCommand.parse(text) != nil
+    }
+
+    /// Show a line in the transcript without asking the agent.
+    private func slashNote(_ text: String) {
+        var turn = HermesTurn(id: UUID().uuidString, role: .system)
+        turn.text = text
+        turns.append(turn)
+    }
+
+    /// One fenced own-surface write, with the identity the gateway requires.
+    @discardableResult
+    private func slashMutate(
+        operation: String,
+        payload: [String: HermesValue],
+        sessionID: String,
+        reloadTranscript: Bool
+    ) async -> Bool {
+        var landed = false
+        do {
+            // The revision and the generation a write is fenced by come off one
+            // session.resume — the same read the gateway's own mutation path
+            // makes (gateway_mutations.py). The REST snapshot can carry a null
+            // generation, and a rewind or a compression presented without one is
+            // refused, so the resume is the source of record here.
+            guard let resume = await slashResume(sessionID: sessionID) else {
+                slashNote("讀不到這個對話的目前狀態，沒有可寫入的版本。")
+                return false
+            }
+            _ = try await socket.sessionMutate(
+                sessionID: resume.runtime,
+                identity: SessionMutationIdentity(
+                    requestID: UUID().uuidString.lowercased(),
+                    expectedRevision: resume.revision,
+                    expectedGeneration: resume.generation
+                ),
+                operation: operation,
+                payload: payload
+            )
+            lastError = nil
+            slashNote(operationDoneNote(operation))
+            landed = true
+        } catch {
+            let described = Self.describe(error)
+            lastError = described
+            slashNote(operation + " 沒有完成：" + described)
+        }
+        if reloadTranscript {
+            await refreshTranscript()
+        }
+        return landed
+    }
+
+    /// The revision and execution generation a slash mutation is fenced by.
+    ///
+    /// Both come off one session.resume, the read the gateway's own mutation
+    /// path makes, so the pair can never disagree. Nil when the session cannot
+    /// be resumed.
+    private func slashResume(sessionID: String) async -> (revision: Int, generation: Int?, runtime: String)? {
+        // session.resume addresses the durable session key, not the runtime id a
+        // live turn mints — the two are never the same, and a stored-key resume
+        // is what opens a session in the first place (attach does the same). The
+        // reply's session_id is the runtime id a session-scoped write must use,
+        // so a conversation opened but never run still gets one.
+        let key = currentSessionID ?? sessionID
+        guard let result = try? await socket.call(
+            "session.resume",
+            params: ["session_id": .string(key)]
+        ), case .object(let fields) = result,
+              let runtime = fields["session_id"]?.string, !runtime.isEmpty else { return nil }
+        let revision = (fields["revision"]?.number).flatMap { Int($0) } ?? 0
+        let generation = (fields["execution_generation"]?.number).flatMap { Int($0) }
+        return (revision, generation, runtime)
+    }
+
+    private func operationDoneNote(_ operation: String) -> String {
+        switch operation {
+        case "rename": return "已更新對話名稱。"
+        case "rewind": return "已回退對話。"
+        case "compress": return "已壓縮對話脈絡。"
+        case "branch": return "已分支出新的對話。"
+        case "model": return "已切換模型。"
+        default: return "已完成 " + operation + "。"
+        }
+    }
+
+    /// The durable id a rewind names: the message's own row id, an integer the
+    /// gateway archives from. The transcript's wire row sends it as "id";
+    /// "rowID" is the fallback for a payload that names it that way.
+    private func durableRowID(_ message: SessionMessage) -> Int? {
+        if let raw = message.id, let value = Int(raw) { return value }
+        if let raw = message.rowID, let value = Int(raw) { return value }
+        return nil
+    }
+
+    /// The Nth-newest user turn a rewind can target, or nil when there are fewer.
+    ///
+    /// The transcript endpoint answers oldest-first, so the Nth-newest sits at
+    /// "count - N". A turn counts only when it is a live, human-authored row:
+    /// not compacted, not archived, and not a display-only kind other than a
+    /// typed steer — the gateway's own user-turn filter
+    /// (gateway_chat_commands.py _user_turns).
+    private func userTurnMessage(turnsBack: Int) async -> SessionMessage? {
+        // The transcript endpoint is addressed by the stored session key, not
+        // the runtime id a live turn mints; a runtime id 404s here.
+        guard let sessionID = currentSessionID else { return nil }
+        guard let response = try? await client.sessionMessages(
+            id: sessionID,
+            limit: 200,
+            order: "latest"
+        ) else { return nil }
+        let userRows = (response.messages ?? []).filter { message in
+            (message.role ?? "").lowercased() == "user"
+                && durableRowID(message) != nil
+                && message.compacted != true
+                && message.active != false
+                && ["", "steer"].contains(message.displayKind ?? "")
+        }
+        guard userRows.count >= turnsBack else { return nil }
+        return userRows[userRows.count - turnsBack]
+    }
+
+    /// Re-read the transcript after a write that changed it. The transcript
+    /// endpoint is addressed by the stored session key, not the runtime id.
+    private func refreshTranscript() async {
+        guard let sessionID = currentSessionID else { return }
+        guard let response = try? await client.sessionMessages(
+            id: sessionID,
+            limit: 200,
+            order: "latest"
+        ) else { return }
+        turns = HermesTurn.transcript(from: response.messages ?? [])
     }
 }

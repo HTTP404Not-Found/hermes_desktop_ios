@@ -8,15 +8,24 @@ struct MessageRow: View {
     @Environment(HermesStore.self) private var store
 
     var body: some View {
-        switch turn.role {
-        case .user:
-            userTurn
-        case .assistant:
-            assistantTurn
-        case .system:
-            systemNote
-        case .tool:
-            toolTurn
+        // A background process is a machine notice, whatever role the wire
+        // gave it: the desktop forces these to the system path and draws them
+        // as an expandable line (apps/desktop/src/lib/chat-messages/hydration.ts:179-201).
+        // Checking it first means the card shows either way.
+        if let process = turn.backgroundProcess {
+            BackgroundProcessView(process: process, accent: accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            switch turn.role {
+            case .user:
+                userTurn
+            case .assistant:
+                assistantTurn
+            case .system:
+                systemNote
+            case .tool:
+                toolTurn
+            }
         }
     }
 

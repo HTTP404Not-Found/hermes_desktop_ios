@@ -13,6 +13,7 @@ struct ChatHistoryDrawer: View {
     @State private var query = ""
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
+    @State private var collapse = SessionGroupCollapse.shared
 
     private var accent: Color { settings.accent.fill }
 
@@ -47,6 +48,18 @@ struct ChatHistoryDrawer: View {
                 .font(Typo.section)
                 .foregroundStyle(Palette.textPrimary)
             Spacer()
+            // The desktop offers this in its filter menu: the newest run of
+            // conversations has no header of its own, so this is the only way
+            // to fold it away (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
+            Menu {
+                Button("全部展開") { collapse.expandAll(groupKeys) }
+                Button("全部收合") { collapse.collapseAll(groupKeys) }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.textTertiary)
+            }
+            .accessibilityLabel("展開或收合全部對話")
             Button("關閉") { close() }
                 .font(Typo.callout)
                 .foregroundStyle(accent)
@@ -100,22 +113,56 @@ struct ChatHistoryDrawer: View {
         } else {
             List {
                 ForEach(groups) { group in
-                    Section {
-                        ForEach(group.items) { item in
-                            row(item)
+                    if group.bucket.isHead {
+                        // The newest run of conversations carries no title on
+                        // the desktop either — it is the untitled head
+                        // (apps/desktop/src/lib/session-date-groups.ts). A
+                        // section with an empty header would still take up a
+                        // row, so it gets none at all.
+                        Section {
+                            if isExpanded(group) {
+                                ForEach(group.items) { item in
+                                    row(item)
+                                        .onAppear {
+                                            Task {
+                                                await store.loadMoreSessionsIfNeeded(after: item.id)
+                                            }
+                                        }
+                                }
+                            }
                         }
-                    } header: {
-                        Text(group.bucket.title)
-                            .font(Typo.caption)
-                            .foregroundStyle(Palette.textTertiary)
-                            .textCase(.uppercase)
-                            .tracking(0.6)
+                    } else {
+                        Section {
+                            if isExpanded(group) {
+                                ForEach(group.items) { item in
+                                    row(item)
+                                        // Reaching the last conversation in the
+                                        // list grows the window, so the older ones
+                                        // are there when they are looked for.
+                                        .onAppear {
+                                            Task {
+                                                await store.loadMoreSessionsIfNeeded(after: item.id)
+                                            }
+                                        }
+                                }
+                            }
+                        } header: {
+                            SessionGroupHeader(
+                                label: group.bucket.title,
+                                isExpanded: isExpanded(group)
+                            ) {
+                                collapse.toggle(group.bucket.key)
+                            }
+                        }
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .listSectionSpacing(Metrics.space3)
+            // The divider draws its own hairline, so the list's built-in
+            // section line would only double it.
+            .listSectionSeparator(.hidden)
             .refreshable { await store.loadSessions() }
         }
     }
@@ -170,14 +217,16 @@ struct ChatHistoryDrawer: View {
     }
 
     private var groups: [SessionGroup] {
-        var buckets: [SessionDateBucket: [SessionListItem]] = [:]
-        for item in items {
-            buckets[SessionClock.bucket(for: item.date), default: []].append(item)
-        }
-        return SessionDateBucket.allCases.compactMap { bucket in
-            guard let items = buckets[bucket], !items.isEmpty else { return nil }
-            return SessionGroup(bucket: bucket, items: items)
-        }
+        SessionGrouping.groups(from: items)
+    }
+
+    /// The keys of every group, so all of them can be folded at once.
+    private var groupKeys: [String] {
+        groups.map(\.bucket.key)
+    }
+
+    private func isExpanded(_ group: SessionGroup) -> Bool {
+        !collapse.isCollapsed(group.bucket.key)
     }
 
     private func runSearch() async {

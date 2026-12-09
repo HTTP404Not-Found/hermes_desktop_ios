@@ -326,6 +326,8 @@ struct OAuthPollResponse: Codable, Hashable {
     var model: String?
     var reason: String?
     var retryable: Bool?
+    /// The free tier's handoff, when the sign-in started one.
+    var handoffStatus: NousHandoffStatus?
 
     var isPending: Bool { (status ?? "").lowercased() == "pending" }
     var isApproved: Bool { (status ?? "").lowercased() == "approved" }
@@ -413,6 +415,16 @@ struct WebAccessChange: Codable, Hashable {
     var restartStarted: Bool?
     var restartBusy: Bool?
     var restartError: String?
+    /// The restart the gateway was asked for. The status echoes it so the
+    /// caller can tell its own restart from another one.
+    var restartPid: Int?
+    /// The newest restart that exited without replacing the gateway.
+    struct RestartFailure: Codable, Hashable {
+        var exitCode: Int?
+        var pid: Int?
+        var reason: String?
+    }
+    var restartFailure: RestartFailure?
 
     /// The state the gateway actually reports, whichever shape it sent.
     var resolvedState: String? { gateway?.state ?? gatewayState }

@@ -10,6 +10,12 @@
 1. **Swift 5.9+ / SwiftUI / iOS 17.0+**。不引入任何第三方相依（無 Swift Package）。
 2. **不改動** `HermesIOS/DesignSystem/`、`HermesIOS/Core/`、`HermesIOS/App/` 底下的既有檔案。
    需要新能力時，在**自己擁有的資料夾**內用 `extension` 擴充。
+   **例外（2026-12-07，兩處）**：`Core/Networking/HermesClient.swift` 的 `mutateSession`／`deleteSession`
+   改成先讀 mutation snapshot、帶著身分寫入；`Core/State/HermesStore.swift` 的對話清單加上範圍與排序。
+   兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
+   `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
+   `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；
+   跨設定檔的對話清單則需要統一清單端點（`/api/profiles/sessions`），而清單本身住在 `HermesStore`。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
@@ -17,6 +23,7 @@
 7. 設計語言必須沿用 Hermes Portal 的視覺（見 `docs/inventory/`），但**版面與互動要符合 iOS 直覺**：
    底部 Tab、導覽列右上的 `+`、左滑動作、長按選單、sheet 取代桌面彈出視窗。
 8. 每個 `View` 都要能在 iPhone 與 iPad 上正常運作（`NavigationStack` + `.navigationTitle`）。
+9. **session 的兩種 id 與 slash 寫入的圍欄**（2026-12-07）。閘道器對同一個對話有兩個 id：stored key（HermesStore.currentSessionID；REST 端點與 session.resume 的位址）與 runtime id（runtimeSessionID；每個 session-scoped RPC 的位址），兩者永不相同、帶錯回 4001。所以 REST 讀取與 session.resume 用 stored key，session-scoped 寫入（session.mutate）用 runtime id；runtime id 要從 session.resume 的回應取，因為剛開啟、還沒跑過一輪的對話 runtimeSessionID 仍是 nil。session.mutate 是帶身分的圍欄寫入：rename 是唯一免 expected_generation 的操作（閘道器 _METADATA），其餘（rewind／branch／compress／model）一律要，缺 request_id＋expected_revision 回 409。輸入框的 slash 指令（/stop /new /title /undo /retry /compress /branch /model /help）由 HermesStore.runSlash 本地分派，對齊閘道器 gateway_chat_commands.py 的 VIEW_ROUTES；其餘指令（技能、目標、/steer /queue /usage）不在表內，送出後由閘道器或模型處理。
 
 ---
 
@@ -241,11 +248,29 @@ await client.speak(text:) -> (data: Data, mimeType: String)
 JSON 編解碼一律用 `HermesCoding.decoder` / `HermesCoding.encoder`（支援 snake_case、寬鬆日期）。
 
 ### 尚未實作的端點（需要的話自己加 extension）
-`/api/sessions/{id}/mutation-snapshot`、`/api/cron/jobs` POST/PUT/DELETE、
-`/api/profiles` POST/PATCH/DELETE、`/api/messaging/*`、`/api/webhooks` POST/DELETE、
-`/api/env` DELETE、`/api/providers/*`、`/api/logs`、`/api/memory/reset`、
-`/api/learning/node`、`/api/skills/hub/*`、`/api/curator/paused`、`/api/gateway/restart`、
-`/api/ops/*`、`/api/hermes/update/check`。
+
+以桌面版的 `api-surface.json`（148 個端點樣板）對照，目前覆蓋 120 個（81.1%）。
+仍未覆蓋的只剩這些：
+
+- **手機不適用（23 個）**：`/api/local-models/*`（18 個，桌面版的 llama.cpp 本地模型執行期）、
+  `/api/tools/computer-use/*`（2 個：permissions/grant 與 status，電腦操作權限）、
+  `/api/audio/*`（3 個：elevenlabs/voices 與 stt-lease／tts-lease，語音租約）。
+
+- **比對器的假陽性（5 個，實際已覆蓋）**：`/api/cron/jobs/{}/pause`、`/resume`、`/trigger` 由
+  `HermesClient.cronAction(jobID:action:)` 在執行期組成同一個路徑；`/api/model/set)` 與
+  `/api/plugins/{}{}` 是參考檔的文字殘留與呼叫端自填的 proxy 路由。
+
+23 + 5 = 28，正好是 148 − 120。桌面版 API 的端點層面已經補齊，剩下的是手機跑不了的執行期。
+
+已補上的（2026-12-07）：`/api/cron/jobs` POST/PUT/DELETE、`/api/profiles` POST/PATCH/DELETE、
+`/api/messaging/*`、`/api/webhooks` POST/DELETE、`/api/env` DELETE、`/api/providers/*`、`/api/logs`、
+`/api/memory/reset`、`/api/learning/node`、`/api/skills/hub/*`、`/api/curator/paused`、
+`/api/gateway/restart`、`/api/hermes/update/check`，
+以及設定檔封存的 `/api/profiles/{}/export`、`/api/profiles/{}/export/download`、`/api/profiles/import`、
+`/api/profiles/{}/setup-command`，
+以及最後這批：`/api/profiles/sessions`（跨設定檔的統一清單）、`/api/profiles/sessions/pull-requests`、
+`/api/sessions/{id}/mutation-snapshot`、`/api/model/moa` GET/PUT、`/api/model/recommended-default`、
+`/api/providers/oauth/nous/handoff`、`/api/ops/debug-share`、`/api/webapp-access/restart`。
 
 ---
 

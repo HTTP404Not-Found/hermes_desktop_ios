@@ -27,6 +27,53 @@ final class CatalogStore {
     /// The catalogue entries the gateway reports an update for.
     private(set) var updatableIDs: Set<String> = []
 
+    // MARK: - Skill hub state
+
+    /// Whether this gateway serves the skill hub at all. An older gateway
+    /// answers 404 (or the dashboard's HTML), and the hub then stays hidden.
+    private(set) var hubSupport: HubSupport = .unknown
+    /// The sources the gateway is connected to.
+    private(set) var hubSources: [SkillHubSource] = []
+    /// Whether the central index answers.
+    private(set) var hubIndexAvailable = false
+    /// The index's featured skills, shown before the reader searches.
+    private(set) var hubFeatured: [SkillHubResult] = []
+    /// The hub skills that are already installed, by identifier.
+    private(set) var hubInstalled: [String: SkillHubInstalledEntry] = [:]
+    /// The last search's hits.
+    private(set) var hubResults: [SkillHubResult] = []
+    /// How many hits each source contributed.
+    private(set) var hubSourceCounts: [String: Int] = [:]
+    /// The sources that ran out of time.
+    private(set) var hubTimedOut: [String] = []
+    /// How long the last search took.
+    private(set) var hubSearchMilliseconds: Int?
+    /// Whether a search is running.
+    private(set) var isSearchingHub = false
+    /// Whether a search has run at all.
+    private(set) var hasSearchedHub = false
+    /// The optional skills that ship with Hermes but install on demand.
+    private(set) var officialSkills: [OfficialSkillInfo] = []
+    /// The SKILL.md preview being shown, and the skill it belongs to.
+    private(set) var hubPreview: SkillHubPreview?
+    private(set) var hubPreviewError: String?
+    private(set) var isLoadingPreview = false
+    /// The security scan being shown, and the skill it belongs to.
+    private(set) var hubScan: SkillHubScanResult?
+    private(set) var hubScanError: String?
+    private(set) var isScanning = false
+    /// The hub installs that are in flight, by identifier.
+    private(set) var busyHubIdentifiers: Set<String> = []
+    /// The one-time note that this gateway is too old for the hub.
+    private(set) var hubUnsupportedNotice: String?
+    /// A hub failure of its own — a search, a preview or a scan. It never
+    /// touches the catalogue's own error, so the market keeps working.
+    private(set) var hubErrorMessage: String?
+    /// The skill the loaded preview belongs to.
+    private(set) var hubPreviewIdentifier: String?
+    /// The skill the loaded scan belongs to.
+    private(set) var hubScanIdentifier: String?
+
     /// The rows the list shows. The feed is an order of magnitude larger than
     /// a phone screen, so the filter runs once per change rather than once
     /// per render.
@@ -62,6 +109,12 @@ final class CatalogStore {
     func configure(_ settings: AppSettings) async {
         self.settings = settings
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
+        // The hub has its own door, so it is pointed at the same gateway
+        // here — one place, so the two never drift apart.
+        await SkillHubREST.shared.configure(
+            baseURL: settings.normalizedServerURL,
+            apiKey: settings.apiKey
+        )
         await MarketplaceGateway.shared.configure(
             baseURL: settings.normalizedServerURL,
             token: settings.apiKey
@@ -129,7 +182,9 @@ final class CatalogStore {
         if kind == .skills {
             let skills = (try? await client.skills()) ?? []
             installedSkillNames = Set(skills.map(\.name))
-            let updates = (try? await client.skillHubUpdates()) ?? []
+            // The update sweep walks every source, so it needs the hub's
+            // own 120-second budget rather than the shared client's 30.
+            let updates = (try? await SkillHubREST.shared.updates()) ?? []
             updatableIDs = Set(
                 updates.compactMap { update -> String? in
                     guard let identifier = update.identifier ?? update.name else { return nil }
@@ -323,6 +378,171 @@ final class CatalogStore {
         } catch {
             errorMessage = Self.describe(error)
         }
+    }
+
+    // MARK: - Skill hub
+
+    /// Ask the gateway whether it serves the hub, and load the landing data
+    /// if it does.
+    ///
+    /// A gateway that predates the hub answers 404 or the dashboard's HTML.
+    /// That is not an error the reader can act on, so the hub simply stays
+    /// hidden and the published catalogue carries on working.
+    func probeHubSupport(_ settings: AppSettings) async {
+        await configure(settings)
+        do {
+            let response = try await SkillHubREST.shared.sources()
+            hubSupport = .available
+            hubSources = response.sources ?? []
+            hubIndexAvailable = response.indexAvailable ?? false
+            hubFeatured = response.featured ?? []
+            hubInstalled = response.installed ?? [:]
+            // The optional skills are a local scan on the gateway, so they
+            // come back fast and are worth having with the landing data.
+            await loadOfficialSkills()
+        } catch {
+            hubSupport = .unsupported
+            hubUnsupportedNotice = "這個閘道版本不支援技能市集搜尋。"
+        }
+    }
+
+    /// Search the hub. The reader asks for it — an empty query is never sent.
+    func searchHub(query: String) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        isSearchingHub = true
+        hasSearchedHub = true
+        hubErrorMessage = nil
+        let started = Date()
+        defer { isSearchingHub = false }
+
+        do {
+            let response = try await SkillHubREST.shared.search(query: trimmed)
+            hubResults = response.results ?? []
+            hubSourceCounts = response.sourceCounts ?? [:]
+            hubTimedOut = response.timedOut ?? []
+            if let installed = response.installed, !installed.isEmpty {
+                hubInstalled.merge(installed) { _, new in new }
+            }
+            hubSearchMilliseconds = Int(Date().timeIntervalSince(started) * 1000)
+        } catch {
+            hubResults = []
+            hubSourceCounts = [:]
+            hubTimedOut = []
+            hubSearchMilliseconds = Int(Date().timeIntervalSince(started) * 1000)
+            if isUnsupported(error) {
+                hubSupport = .unsupported
+                hubUnsupportedNotice = "這個閘道版本不支援技能市集搜尋。"
+            } else {
+                hubErrorMessage = Self.describe(error)
+            }
+        }
+    }
+
+    /// Read a skill's SKILL.md and file manifest without installing it.
+    func loadHubPreview(identifier: String) async {
+        isLoadingPreview = true
+        hubPreviewError = nil
+        defer { isLoadingPreview = false }
+
+        do {
+            hubPreview = try await SkillHubREST.shared.preview(identifier: identifier)
+            hubPreviewIdentifier = identifier
+        } catch {
+            hubPreview = nil
+            hubPreviewIdentifier = nil
+            hubPreviewError = Self.describe(error)
+        }
+    }
+
+    /// Scan a skill for risky patterns without installing it.
+    func runHubScan(identifier: String) async {
+        isScanning = true
+        hubScanError = nil
+        defer { isScanning = false }
+
+        do {
+            hubScan = try await SkillHubREST.shared.scan(identifier: identifier)
+            hubScanIdentifier = identifier
+        } catch {
+            hubScan = nil
+            hubScanIdentifier = nil
+            hubScanError = Self.describe(error)
+        }
+    }
+
+    /// The optional skills that ship with Hermes but install on demand.
+    func loadOfficialSkills() async {
+        do {
+            officialSkills = try await SkillHubREST.shared.official()
+        } catch {
+            officialSkills = []
+        }
+    }
+
+    /// Install one hub skill.
+    ///
+    /// The hub install takes the identifier alone — not the published
+    /// catalogue's sha and subdir — so the hub's own rows never travel
+    /// through the catalogue's install path.
+    func installHubSkill(identifier: String) async {
+        busyHubIdentifiers.insert(identifier)
+        defer { busyHubIdentifiers.remove(identifier) }
+
+        do {
+            guard let action = try await client.installSkillHub(identifier: identifier) else {
+                hubErrorMessage = "gateway 沒有回應安裝工作。"
+                return
+            }
+            await tail(action: action)
+            notice = "已安裝技能"
+            await refreshHubInstalled()
+        } catch {
+            hubErrorMessage = Self.describe(error)
+        }
+    }
+
+    /// Whether the hub already holds this skill.
+    ///
+    /// A ClawHub install is keyed by "clawhub/<slug>" while the search hit
+    /// carries the bare slug, so the lock file is asked under both.
+    func isHubInstalled(_ result: SkillHubResult) -> Bool {
+        if hubInstalled[result.identifier] != nil { return true }
+        let installKey = SkillHubLogic.installIdentifier(
+            source: result.source,
+            identifier: result.identifier
+        )
+        return hubInstalled[installKey] != nil
+    }
+
+    /// The installed entry the hub knows for this hit.
+    func hubInstalledEntry(_ result: SkillHubResult) -> SkillHubInstalledEntry? {
+        if let entry = hubInstalled[result.identifier] { return entry }
+        let installKey = SkillHubLogic.installIdentifier(
+            source: result.source,
+            identifier: result.identifier
+        )
+        return hubInstalled[installKey]
+    }
+
+    /// Re-read the installed list, so the badges answer for the new state.
+    private func refreshHubInstalled() async {
+        guard let response = try? await SkillHubREST.shared.sources() else { return }
+        hubInstalled = response.installed ?? hubInstalled
+    }
+
+    /// Whether the failure means "this gateway has no hub" rather than
+    /// "something went wrong".
+    private func isUnsupported(_ error: Error) -> Bool {
+        guard let hermesError = error as? HermesError else { return false }
+        if case .server(let status, _) = hermesError {
+            return status == 404 || status == 405
+        }
+        // The dashboard answers unknown routes with its own HTML, which is
+        // not JSON — that is the same "no such route" answer.
+        if case .decoding = hermesError { return true }
+        return false
     }
 
     /// Watch a background action the gateway spawned for an install or an

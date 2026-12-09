@@ -39,6 +39,9 @@ struct AgentsListView: View {
             .sheet(isPresented: $isRenaming) {
                 NavigationStack { renameSheet }
             }
+            .sheet(item: $archiveTarget) { profile in
+                ProfileArchiveView(profile: profile)
+            }
             .alert("新增 Section", isPresented: $isAddingSection) {
                 TextField("名稱", text: $newSectionName)
                 Button("建立") {
@@ -297,6 +300,9 @@ struct AgentsListView: View {
         }
     }
 
+    /// The profile whose archive sheet is open, if any.
+    @State private var archiveTarget: ProfileInfo?
+
     @ViewBuilder
     private func profileMenu(_ profile: ProfileInfo) -> some View {
         Button {
@@ -309,6 +315,13 @@ struct AgentsListView: View {
             movingTarget = profile
         } label: {
             Label("移到 Section", systemImage: "folder")
+        }
+        // The desktop puts the archive actions in the same profile menu
+        // (apps/desktop/src/app/chat/sidebar/profile-switcher.tsx:1731).
+        Button {
+            archiveTarget = profile
+        } label: {
+            Label("匯出／匯入設定檔", systemImage: "archivebox")
         }
         if profile.isDefault != true {
             Button(role: .destructive) {

@@ -18,6 +18,20 @@ struct ChatHomeView: View {
     @State private var slashEntries: [SlashCommandEntry]?
     @State private var isSlashLoading = false
     @State private var slashQuery = ""
+    /// Whether the transcript is pinned to its bottom.
+    ///
+    /// The desktop pins the transcript while the agent writes and releases the
+    /// pin the moment the reader scrolls up, so a reader who scrolls back to
+    /// re-read a paragraph is not yanked away by the next token.
+    @State private var isPinnedToBottom = true
+    /// Bumped to ask the transcript to jump to its bottom.
+    ///
+    /// The composer and the transcript live in different scopes, so the
+    /// request travels as a counter rather than as a scroll proxy.
+    @State private var scrollToBottomToken = 0
+    /// The composer's height, watched so the transcript can re-pin when the
+    /// input field grows.
+    @State private var composerHeight: CGFloat = 0
 
     private var accent: Color { settings.accent.fill }
 
@@ -41,22 +55,58 @@ struct ChatHomeView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Composer(
-                    text: Bindable(store).draft,
-                    isStreaming: store.isStreaming,
-                    isDictating: false,
-                    accent: accent,
-                    onSend: { text in
-                        slashEntries = nil
-                        Task { await store.send(text) }
-                    },
-                    onStop: { store.cancelStreaming() },
-                    onDictate: {},
-                    onNewSession: { store.startNewSession() },
-                    slashEntries: slashEntries,
-                    isSlashLoading: isSlashLoading
-                )
+                VStack(spacing: 8) {
+                    // The subagent shelf sits above the composer, the way the
+                    // desktop's status stack does.
+                    SubagentSectionView(
+                        subagents: store.subagentRoster(for: store.runtimeSessionID ?? store.currentSessionID).items,
+                        accent: Primitive.violet,
+                        sessionID: store.runtimeSessionID ?? store.currentSessionID,
+                        branches: store.subagentBranches[store.runtimeSessionID ?? store.currentSessionID ?? ""] ?? [:]
+                    )
+                    Composer(
+                        text: Bindable(store).draft,
+                        isStreaming: store.isStreaming,
+                        isDictating: false,
+                        accent: accent,
+                        onSend: { text in
+                            slashEntries = nil
+                            Task { await store.send(text) }
+                        },
+                        onStop: { store.cancelStreaming() },
+                        onDictate: {},
+                        onNewSession: { store.startNewSession() },
+                        slashEntries: slashEntries,
+                        isSlashLoading: isSlashLoading
+                    )
+                }
+                .background {
+                    // The desktop measures its composer and grows the
+                    // transcript's bottom clearance to match, so the reply
+                    // never hides behind the input field. The phone's inset
+                    // does the same; what it still needs is to re-pin the
+                    // transcript when the composer changes height.
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: ComposerHeightKey.self,
+                            value: geometry.size.height
+                        )
+                    }
+                }
             }
+            .onPreferenceChange(ComposerHeightKey.self) { height in
+                // The composer publishes its height from the safe-area inset,
+                // which is a sibling of the transcript, so the reading has to
+                // happen here — on the view that owns both.
+                composerHeight = height
+            }
+            .onChange(of: composerHeight) { _, _ in
+                // The composer grew or shrank; the transcript's visible area
+                // moved with it. Re-pin so the reply does not jump away.
+                guard isPinnedToBottom else { return }
+                scrollToBottomToken &+= 1
+            }
+            .animation(.easeInOut(duration: 0.18), value: isPinnedToBottom)
             .onChange(of: store.draft) { _, value in
                 loadSlashEntries(for: value)
             }
@@ -177,6 +227,21 @@ struct ChatHomeView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    // The top of the conversation. Its offset inside the scroll
+                    // view is the scroll position, and unlike the bottom edge
+                    // it does not move when a reply arrives — so it is what
+                    // tells the reader's scroll apart from the conversation
+                    // growing.
+                    Color.clear
+                        .frame(height: 0)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: ThreadTopOffsetKey.self,
+                                    value: geometry.frame(in: .named(ThreadScroll.space)).minY
+                                )
+                            }
+                        }
                     ForEach(store.turns) { turn in
                         MessageRow(turn: turn, accent: accent)
                             .id(turn.id)
@@ -193,17 +258,137 @@ struct ChatHomeView: View {
                 }
                 .padding(.horizontal, Metrics.gutter)
                 .padding(.top, 10)
+                .background {
+                    // The transcript's own height: it changes only when the
+                    // conversation grows.
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: ThreadContentHeightKey.self,
+                            value: geometry.size.height
+                        )
+                    }
+                }
             }
+            .background {
+                // The transcript's visible height, so the distance from the
+                // bottom can be worked out.
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: ThreadViewportHeightKey.self,
+                        value: geometry.size.height
+                    )
+                }
+            }
+            .coordinateSpace(name: ThreadScroll.space)
             .scrollDismissesKeyboard(.interactively)
+            .onPreferenceChange(ThreadTopOffsetKey.self) { offset in
+                topOffset = offset
+                updatePinning()
+            }
+            .onPreferenceChange(ThreadContentHeightKey.self) { height in
+                contentHeight = height
+            }
+            .onPreferenceChange(ThreadViewportHeightKey.self) { height in
+                viewportHeight = height
+            }
+            .onChange(of: scrollToBottomToken) { _, _ in
+                proxy.scrollTo("__bottom__", anchor: .bottom)
+            }
             .onChange(of: store.turns.count) { _, _ in
+                scrollToBottom(proxy, animated: true)
+            }
+            .onChange(of: store.turns.last?.text) { _, _ in
+                // A streaming reply grows the last turn. The desktop follows it
+                // only while the transcript is pinned — a reader who scrolled
+                // up stays where they are.
+                scrollToBottom(proxy, animated: false)
+            }
+            .overlay(alignment: .bottom) {
+                // The pill lives inside the reader so it can drive the scroll.
+                if !isPinnedToBottom {
+                    jumpToBottom(proxy)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+    }
+
+    /// Where the top of the conversation sits inside the scroll view.
+    @State private var topOffset: CGFloat = 0
+    /// The transcript's height, which changes when the conversation grows.
+    @State private var contentHeight: CGFloat = 0
+    /// The transcript's visible height.
+    @State private var viewportHeight: CGFloat = 0
+
+    /// Follow the reply while the transcript is pinned; stop following the
+    /// moment the reader scrolls away from the bottom.
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard isPinnedToBottom else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.25)) {
+                proxy.scrollTo("__bottom__", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("__bottom__", anchor: .bottom)
+        }
+    }
+
+    /// Track whether the reader is at the bottom.
+    ///
+    /// The desktop measures the distance from the bottom in pixels and treats
+    /// anything inside 8 px as "at the bottom"; the phone works out the same
+    /// distance from the scroll position and the content's height.
+    ///
+    /// The scroll position is read from the *top* of the conversation, because
+    /// that is the edge that only moves when the reader scrolls. The bottom
+    /// edge moves as well whenever a reply arrives, and reading it there
+    /// would release the pin on the way to the bottom.
+    private func updatePinning() {
+        guard viewportHeight > 0, contentHeight > 0 else { return }
+        // The offset is negative the further the reader has scrolled down.
+        let scrolled = -topOffset
+        // How far past the end of the content the viewport reaches.
+        let distance = contentHeight - scrolled - viewportHeight
+        isPinnedToBottom = distance <= ThreadScroll.stickyThreshold
+    }
+
+    /// The floating "back to the latest" control.
+    ///
+    /// The desktop floats one just above the composer; tapping it re-arms the
+    /// pin so the reply follows again.
+    private func jumpToBottom(_ proxy: ScrollViewProxy) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                isPinnedToBottom = true
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo("__bottom__", anchor: .bottom)
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("回到最新")
+                        .font(Typo.meta)
+                }
+                .foregroundStyle(Palette.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(Palette.elevated)
+                }
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(Palette.separator, lineWidth: Metrics.hairline)
+                }
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
             }
-            .onChange(of: store.turns.last?.text) { _, _ in
-                proxy.scrollTo("__bottom__", anchor: .bottom)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("回到最新訊息")
+            Spacer(minLength: 0)
         }
+        .padding(.bottom, 8)
     }
 
     // MARK: - Slash palette

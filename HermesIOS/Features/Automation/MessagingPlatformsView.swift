@@ -99,12 +99,18 @@ struct MessagingPlatformsView: View {
             if !store.available.isEmpty {
                 Section {
                     ForEach(store.available) { platform in
-                        SettingsRow(
-                            systemImage: "plus.circle",
-                            title: platform.name,
-                            subtitle: platform.details,
-                            tint: Palette.textTertiary
-                        )
+                        Button {
+                            Task { await store.installFromCatalog(platform) }
+                        } label: {
+                            SettingsRow(
+                                systemImage: "plus.circle",
+                                title: platform.name,
+                                subtitle: platform.details,
+                                tint: Palette.textTertiary
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.busyCatalogID == platform.id)
                     }
                 } header: {
                     Text("可以加上的平台")
@@ -244,6 +250,7 @@ struct MessagingPlatformDetailView: View {
     @State private var values: [String: String] = [:]
     @State private var clearing: Set<String> = []
     @State private var isSaving = false
+    @State private var showsQuickSetup = false
 
     var body: some View {
         NavigationStack {
@@ -263,6 +270,13 @@ struct MessagingPlatformDetailView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { saveBar }
+            .sheet(isPresented: $showsQuickSetup) {
+                TelegramQuickSetupView(platformName: platform.name) { _ in
+                    // The gateway took the bot; the platform list has to show
+                    // the new state.
+                    Task { await store.load() }
+                }
+            }
         }
     }
 
@@ -286,6 +300,23 @@ struct MessagingPlatformDetailView: View {
                 get: { platform.enabled },
                 set: { newValue in Task { await store.setEnabled(platform, enabled: newValue) } }
             ))
+
+            // Telegram can be set up from here: the pairing service makes the
+            // bot, so there is no BotFather to find by hand. The desktop's
+            // sheet does the same (apps/desktop/src/app/messaging/telegram-qr-setup.tsx).
+            if platform.id.lowercased() == "telegram" {
+                Button {
+                    showsQuickSetup = true
+                } label: {
+                    HStack {
+                        Text("快速設定（掃 QR 建立機器人）")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                }
+            }
 
             Button {
                 Task { await store.test(platform) }

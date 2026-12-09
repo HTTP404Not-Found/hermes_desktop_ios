@@ -13,15 +13,18 @@ struct SessionsListView: View {
     @Environment(AppRouter.self) private var router
 
     @State private var local = SessionsStore()
+    @State private var pullRequests = SessionPullRequestStore()
     @State private var query = ""
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
     @State private var filter: SessionListFilter = .all
+    @State private var ordering: SessionOrdering = .updated
     @State private var renameTarget: SessionInfo?
     @State private var renameDraft = ""
     @State private var deleteTarget: SessionInfo?
     @State private var showImport = false
     @State private var notice: String?
+    @State private var collapse = SessionGroupCollapse.shared
 
     private var accent: Color { settings.accent.fill }
 
@@ -40,7 +43,19 @@ struct SessionsListView: View {
             .searchable(text: $query, prompt: "搜尋對話")
             .toolbar { toolbar }
             .task { await local.configure(with: settings) }
+            .task {
+                await pullRequests.configure(with: settings)
+                // The pull request a conversation opened is recovered from
+                // its transcript, once. The list is usually already loaded
+                // by the time this screen appears, so the first scan runs
+                // here rather than waiting for the row count to change.
+                await pullRequests.scan(listSessions)
+            }
             .task(id: query) { await runSearch() }
+            .onChange(of: listSessions.count) { _, _ in
+                // Later pages are scanned as they arrive.
+                Task { await pullRequests.scan(listSessions) }
+            }
             .sheet(isPresented: $showImport) {
                 NavigationStack { SessionImportView() }
             }
@@ -69,7 +84,7 @@ struct SessionsListView: View {
 
     @ViewBuilder
     private var content: some View {
-        if store.isLoadingSessions && store.sessions.isEmpty && query.isEmpty {
+        if store.isLoadingSessions && listSessions.isEmpty && query.isEmpty {
             ProgressView("正在載入對話…")
                 .font(Typo.callout)
                 .foregroundStyle(Palette.textSecondary)
@@ -84,22 +99,62 @@ struct SessionsListView: View {
     private var sessionList: some View {
         List {
             ForEach(groups) { group in
-                Section {
-                    ForEach(group.items) { item in
-                        row(item)
+                if group.bucket.isHead {
+                    // The newest run of conversations carries no title on the
+                    // desktop either — it is the untitled head
+                    // (apps/desktop/src/lib/session-date-groups.ts). A section
+                    // with an empty header would still take up a row, so it
+                    // gets none at all.
+                    Section {
+                        if isExpanded(group) {
+                            ForEach(group.items) { item in
+                                row(item)
+                                    .onAppear {
+                                        Task {
+                                            await store.loadMoreSessionsIfNeeded(
+                                                after: item.id,
+                                                scope: store.sessionScope
+                                            )
+                                        }
+                                    }
+                            }
+                        }
                     }
-                } header: {
-                    Text(group.bucket.title)
-                        .font(Typo.caption)
-                        .foregroundStyle(Palette.textTertiary)
-                        .textCase(.uppercase)
-                        .tracking(0.6)
+                } else {
+                    Section {
+                        if isExpanded(group) {
+                            ForEach(group.items) { item in
+                                row(item)
+                                    // Reaching the last conversation in the list
+                                    // grows the window, so the older ones are
+                                    // there when they are looked for.
+                                    .onAppear {
+                                        Task {
+                                            await store.loadMoreSessionsIfNeeded(
+                                                after: item.id,
+                                                scope: store.sessionScope
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+                    } header: {
+                        SessionGroupHeader(
+                            label: group.bucket.title,
+                            isExpanded: isExpanded(group)
+                        ) {
+                            collapse.toggle(group.bucket.key)
+                        }
+                    }
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .listSectionSpacing(Metrics.space3)
+        // The divider draws its own hairline, so the list's built-in section
+        // line would only double it.
+        .listSectionSeparator(.hidden)
         .refreshable { await store.loadSessions() }
     }
 
@@ -110,7 +165,11 @@ struct SessionsListView: View {
                 router.selectedTab = .chat
             }
         } label: {
-            SessionRowView(item: item, accent: accent)
+            SessionRowView(
+                item: item,
+                accent: accent,
+                pullRequest: pullRequests.pullRequest(for: item.session.id)
+            )
         }
         .buttonStyle(.plain)
         .listRowInsets(
@@ -183,16 +242,34 @@ struct SessionsListView: View {
     }
 
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Metrics.space2) {
-                ForEach(SessionListFilter.allCases) { option in
-                    FilterChip(title: option.title, isSelected: filter == option, accent: accent) {
-                        filter = option
+        VStack(spacing: Metrics.space2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Metrics.space2) {
+                    ForEach(SessionListFilter.allCases) { option in
+                        FilterChip(title: option.title, isSelected: filter == option, accent: accent) {
+                            filter = option
+                        }
                     }
                 }
+                .padding(.horizontal, Metrics.space4)
+                .padding(.vertical, Metrics.space2)
             }
-            .padding(.horizontal, Metrics.space4)
-            .padding(.vertical, Metrics.space2)
+
+            // The scope the desktop's sidebar and its archived view cover:
+            // the profile the gateway is serving, every profile, or only
+            // the archived conversations (apps/desktop/src/store/sidebar-archive.ts).
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Metrics.space2) {
+                    ForEach(HermesStore.SessionScope.allCases) { scope in
+                        FilterChip(title: scope.title, isSelected: store.sessionScope == scope, accent: accent) {
+                            store.sessionScope = scope
+                            Task { await store.loadSessions() }
+                        }
+                    }
+                }
+                .padding(.horizontal, Metrics.space4)
+                .padding(.bottom, Metrics.space2)
+            }
         }
     }
 
@@ -228,6 +305,18 @@ struct SessionsListView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
+            // The desktop offers this in its filter menu: the newest run of
+            // conversations has no header of its own, so this is the only way
+            // to fold it away (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
+            Menu {
+                Button("全部展開") { collapse.expandAll(groupKeys) }
+                Button("全部收合") { collapse.collapseAll(groupKeys) }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .accessibilityLabel("展開或收合全部對話")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
                     store.startNewSession()
@@ -244,6 +333,17 @@ struct SessionsListView: View {
                     Task { await store.loadSessions() }
                 } label: {
                     Label("重新整理", systemImage: "arrow.clockwise")
+                }
+                Menu {
+                    ForEach(SessionOrdering.allCases) { option in
+                        Button {
+                            ordering = option
+                        } label: {
+                            Label(option.title, systemImage: option.systemImage)
+                        }
+                    }
+                } label: {
+                    Label("排序", systemImage: "clock.arrow.circlepath")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -264,17 +364,27 @@ struct SessionsListView: View {
 
     // MARK: - Data
 
+    /// The conversations this screen lists.
+    ///
+    /// The wider list when the screen covers every profile or only the
+    /// archived ones, the gateway's own profile otherwise. The chat drawer
+    /// and the session picker keep reading the gateway's profile, so
+    /// switching the scope here never changes what they show.
+    private var listSessions: [SessionInfo] {
+        store.sessionScope.isUnified ? store.scopedSessions : store.sessions
+    }
+
     private var displayedItems: [SessionListItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let base: [SessionListItem]
 
         if trimmed.isEmpty {
-            base = store.sessions.map {
+            base = listSessions.map {
                 SessionListItem(session: $0, failureStreak: local.failureStreak(for: $0))
             }
         } else if !searchResults.isEmpty {
             base = searchResults.map { result in
-                let known = store.sessions.first { $0.id == result.sessionID }
+                let known = listSessions.first { $0.id == result.sessionID }
                 let streak = known.map { local.failureStreak(for: $0) } ?? 0
                 return SessionListItem(result: result, known: known, failureStreak: streak)
             }
@@ -282,7 +392,7 @@ struct SessionsListView: View {
             // The gateway's index missed it — fall back to what the loaded page
             // carries so a search never comes up empty for no reason.
             let lowered = trimmed.lowercased()
-            base = store.sessions
+            base = listSessions
                 .filter {
                     $0.displayTitle.lowercased().contains(lowered)
                         || ($0.preview ?? "").lowercased().contains(lowered)
@@ -291,18 +401,23 @@ struct SessionsListView: View {
                 .map { SessionListItem(session: $0, failureStreak: local.failureStreak(for: $0)) }
         }
 
-        return filter.apply(base)
+        // The ranking is applied here rather than asked of the gateway: the
+        // same list is shared with the chat drawer and the session picker,
+        // and the desktop ranks its rows on the screen too.
+        return ordering.apply(filter.apply(base))
+    }
+
+    /// The keys of every group, so all of them can be folded at once.
+    private var groupKeys: [String] {
+        groups.map(\.bucket.key)
     }
 
     private var groups: [SessionGroup] {
-        var buckets: [SessionDateBucket: [SessionListItem]] = [:]
-        for item in displayedItems {
-            buckets[SessionClock.bucket(for: item.date), default: []].append(item)
-        }
-        return SessionDateBucket.allCases.compactMap { bucket in
-            guard let items = buckets[bucket], !items.isEmpty else { return nil }
-            return SessionGroup(bucket: bucket, items: items)
-        }
+        SessionGrouping.groups(from: displayedItems)
+    }
+
+    private func isExpanded(_ group: SessionGroup) -> Bool {
+        !collapse.isCollapsed(group.bucket.key)
     }
 
     private func runSearch() async {

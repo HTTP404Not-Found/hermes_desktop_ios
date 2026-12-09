@@ -102,6 +102,19 @@ struct ToolsetDetailView: View {
                 } else {
                     ForEach(providers) { provider in
                         providerRow(provider)
+                        // A provider that carries a post-setup key needs its
+                        // own install hook run, the way the desktop runs it
+                        // from the toolset's config panel
+                        // (apps/desktop/src/app/settings/toolset-config-panel.tsx).
+                        if let key = provider.postSetup, !key.isEmpty, provider.status != "ready" {
+                            SecondaryButton(
+                                title: busyKey == provider.id ? "安裝中" : "執行安裝設定",
+                                systemImage: "wrench.and.screwdriver"
+                            ) {
+                                Task { await runPostSetup(provider, key: key) }
+                            }
+                            .disabled(busyKey != nil)
+                        }
                         if provider.id != providers.last?.id {
                             Divider().overlay(Palette.separator)
                         }
@@ -255,6 +268,26 @@ struct ToolsetDetailView: View {
             // The model catalog is an addition on top of the provider matrix;
             // a gateway without it still shows the providers.
             models = nil
+        }
+    }
+
+    /// Run the provider's own install hook.
+    ///
+    /// The gateway spawns it as a background action and it takes minutes, so
+    /// the answer is the action's name rather than a finished result.
+    private func runPostSetup(_ provider: ToolsetProviderConfig, key: String) async {
+        busyKey = provider.id
+        errorMessage = nil
+        defer { busyKey = nil }
+        do {
+            let action = try await store.runToolsetPostSetup(name: current.name, key: key)
+            if action == nil {
+                errorMessage = "閘道器沒有回應這次安裝工作。"
+                return
+            }
+            config = try await store.toolsetConfig(name: current.name)
+        } catch {
+            errorMessage = HermesStore.describe(error)
         }
     }
 

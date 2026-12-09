@@ -144,6 +144,205 @@ extension HermesClient {
     }
 }
 
+// MARK: - Skill hub transport
+
+/// The hub's own REST door.
+///
+/// The shared client waits 30 seconds for the first byte of an answer, but a
+/// hub search fans out across every configured source and the gateway's own
+/// budget for that is 30 seconds — the answer often lands after the shared
+/// client's timeout. The hub therefore gets its own session: 45 seconds like
+/// the desktop, and 120 for the update sweep that walks every source.
+actor SkillHubREST {
+    static let shared = SkillHubREST()
+
+    private let session: URLSession
+    private let slowSession: URLSession
+    private var baseURL: URL?
+    private var apiKey: String?
+    private var profile: String?
+
+    init() {
+        self.session = Self.makeSession(requestTimeout: 45)
+        self.slowSession = Self.makeSession(requestTimeout: 120)
+    }
+
+    private static func makeSession(requestTimeout: TimeInterval) -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = 300
+        // A wrong address must fail fast rather than park the request.
+        config.waitsForConnectivity = false
+        // The gateway's JSON answers carry no cache headers, so URLSession
+        // would cache them heuristically — a live hub must never be served
+        // from disk.
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpAdditionalHeaders = ["Accept": "application/json"]
+        return URLSession(configuration: config)
+    }
+
+    func configure(baseURL: URL?, apiKey: String?, profile: String? = nil) {
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.profile = profile
+    }
+
+    // MARK: Reads
+
+    /// The connected sources, the featured skills and what is installed.
+    func sources() async throws -> SkillHubSourcesResponse {
+        try await get("/api/skills/hub/sources", as: SkillHubSourcesResponse.self)
+    }
+
+    /// Search every source at once.
+    func search(
+        query: String,
+        source: String = "all",
+        limit: Int = 20
+    ) async throws -> SkillHubSearchResponse {
+        try await get(
+            "/api/skills/hub/search",
+            query: [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "source", value: source),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ],
+            as: SkillHubSearchResponse.self
+        )
+    }
+
+    /// A skill's SKILL.md and file manifest, read without installing it.
+    func preview(identifier: String) async throws -> SkillHubPreview {
+        try await get(
+            "/api/skills/hub/preview",
+            query: [URLQueryItem(name: "identifier", value: identifier)],
+            as: SkillHubPreview.self
+        )
+    }
+
+    /// The install-time security scan, without installing it.
+    func scan(identifier: String) async throws -> SkillHubScanResult {
+        try await get(
+            "/api/skills/hub/scan",
+            query: [URLQueryItem(name: "identifier", value: identifier)],
+            as: SkillHubScanResult.self
+        )
+    }
+
+    /// The optional skills that ship with Hermes but install on demand.
+    func official() async throws -> [OfficialSkillInfo] {
+        struct Response: Decodable { var skills: [OfficialSkillInfo]? }
+        let response: Response = try await get("/api/skills/hub/official", as: Response.self)
+        return response.skills ?? []
+    }
+
+    /// The skills with a newer upstream version. Slow: it walks every source.
+    func updates() async throws -> [SkillHubUpdate] {
+        struct Response: Decodable { var updates: [SkillHubUpdate]? }
+        let response: Response = try await slowGet("/api/skills/hub/updates", as: Response.self)
+        return response.updates ?? []
+    }
+
+    // MARK: Plumbing
+
+    private func get<T: Decodable>(
+        _ path: String,
+        query: [URLQueryItem] = [],
+        as type: T.Type
+    ) async throws -> T {
+        let data = try await perform(path: path, query: query, session: session)
+        do {
+            return try HermesCoding.decoder.decode(T.self, from: data)
+        } catch {
+            throw HermesError.decoding(String(describing: error))
+        }
+    }
+
+    private func slowGet<T: Decodable>(
+        _ path: String,
+        query: [URLQueryItem] = [],
+        as type: T.Type
+    ) async throws -> T {
+        let data = try await perform(path: path, query: query, session: slowSession)
+        do {
+            return try HermesCoding.decoder.decode(T.self, from: data)
+        } catch {
+            throw HermesError.decoding(String(describing: error))
+        }
+    }
+
+    private func perform(
+        path: String,
+        query: [URLQueryItem],
+        session: URLSession
+    ) async throws -> Data {
+        guard let baseURL else { throw HermesError.notConfigured }
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw HermesError.transport("無效的伺服器網址")
+        }
+
+        var items = query
+        if let profile, !profile.isEmpty, !items.contains(where: { $0.name == "profile" }) {
+            items.append(URLQueryItem(name: "profile", value: profile))
+        }
+        components.queryItems = items.isEmpty ? nil : items
+
+        guard let url = components.url else { throw HermesError.transport("無法建立請求網址") }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        await applyAuth(to: &request)
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validate(response, data: data)
+            return data
+        } catch let error as HermesError {
+            throw error
+        } catch let error as URLError {
+            switch error.code {
+            case .cannotFindHost, .cannotConnectToHost, .notConnectedToInternet,
+                 .networkConnectionLost, .timedOut:
+                throw HermesError.unreachable(baseURL.host ?? baseURL.absoluteString)
+            default:
+                throw HermesError.transport(error.localizedDescription)
+            }
+        } catch {
+            throw HermesError.transport(error.localizedDescription)
+        }
+    }
+
+    /// The credential to send, read fresh every time — the same rule the
+    /// shared client follows: a signed-in session's bearer first, the
+    /// deployment token otherwise.
+    private func applyAuth(to request: inout URLRequest) async {
+        if let bearer = await HermesCredential.shared.current(), !bearer.isEmpty {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+            return
+        }
+        guard let apiKey, !apiKey.isEmpty else { return }
+        request.setValue(apiKey, forHTTPHeaderField: "X-Hermes-Session-Token")
+    }
+
+    private func validate(_ response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw HermesError.transport("無效的回應")
+        }
+        if http.statusCode == 401 {
+            throw HermesError.unauthorized
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw HermesError.server(status: http.statusCode, body: body)
+        }
+    }
+}
+
 // MARK: - Payloads
 
 struct ConnectorMCPServersResponse: Decodable {
