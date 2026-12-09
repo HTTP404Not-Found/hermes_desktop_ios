@@ -3,6 +3,9 @@
 #
 #   sh scripts/finish-release.sh            # verify, package, publish to v1.0
 #   SKIP_PUBLISH=1 sh scripts/finish-release.sh   # verify and package only
+#   SKIP_UI_TESTS=1 sh scripts/finish-release.sh  # package & publish without UI
+#     tests. Use it when the simulator runtime is missing: the release notes
+#     must then say the UI tests did not run.
 #
 # Needs a working Xcode toolchain: `xcodebuild` must be able to write its
 # DerivedData, and the simulator runtime must be installed. Both are checked
@@ -23,23 +26,27 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   echo "請重新開機後再試。" >&2
   exit 1
 fi
-if ! xcrun simctl list devices available 2>/dev/null | grep -q "$DEVICE"; then
-  echo "找不到模擬器 '$DEVICE'。需要先下載 iOS runtime：" >&2
-  echo "  xcodebuild -downloadPlatform iOS" >&2
-  exit 1
+if [ "${SKIP_UI_TESTS:-0}" = "1" ]; then
+  echo "SKIP_UI_TESTS=1：跳過模擬器檢查、模擬器建置與 UI 測試，只打包發佈。" >&2
+else
+  if ! xcrun simctl list devices available 2>/dev/null | grep -q "$DEVICE"; then
+    echo "找不到模擬器 '$DEVICE'。需要先下載 iOS runtime：" >&2
+    echo "  xcodebuild -downloadPlatform iOS" >&2
+    exit 1
+  fi
+
+  say "建置（供 UI 測試）"
+  xcodebuild -project HermesIOS.xcodeproj -scheme HermesIOS -configuration Debug \
+    -destination "platform=iOS Simulator,name=$DEVICE" \
+    -derivedDataPath "$DERIVED" build > "$LOG" 2>&1 || {
+    grep -E "error:" "$LOG" | head -20
+    exit 1
+  }
+  echo "建置成功"
+
+  say "UI 測試"
+  sh scripts/verify-ui.sh
 fi
-
-say "建置"
-xcodebuild -project HermesIOS.xcodeproj -scheme HermesIOS -configuration Debug \
-  -destination "platform=iOS Simulator,name=$DEVICE" \
-  -derivedDataPath "$DERIVED" build > "$LOG" 2>&1 || {
-  grep -E "error:" "$LOG" | head -20
-  exit 1
-}
-echo "建置成功"
-
-say "UI 測試"
-sh scripts/verify-ui.sh
 
 say "打包"
 sh scripts/build-ipa.sh

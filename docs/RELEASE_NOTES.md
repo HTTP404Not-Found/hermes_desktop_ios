@@ -132,16 +132,27 @@
 - `xcodebuild` 換成專案內 `-derivedDataPath` 照樣「Operation not permitted」，建置仍不可行。
 - 這個執行環境裡 `rename()` 在**專案工作區以外**全部回 EPERM（`~/.hermes`、`~`、`/Users/wai/tmp` 都實測過），只有工作區內正常。連帶後果：hermes 的 active-session 租約（`~/.hermes/runtime/active_sessions.json`）自 11 月 13 日起就寫不入——**在真實 home 上跑任何回合都會被 4090「could not safely reserve this session」拒絕**（租約寫入失敗時 fail-closed）。回合 probe 因此必須用工作區內的 `HERMES_HOME` 複本才能跑通。
 - 訊號同樣受限：shell 樹外的行程 kill 不掉。本機因此還留著兩個只有 loopback 的 dashboard（port 8898、8899）在跑，重開機才會消失；要立刻關就在自己的 Terminal 執行 `kill 15623 16635`。
-- 這些限制**可能來自 agent 工作階段的執行環境而非機器本身**：若在你自己的 Terminal 裡 `mv ~/.hermes/... ` 與 `xcodebuild` 都正常，代表機器沒壞、只有 agent 環境受限——換到使用者 Terminal 跑 `finish-release.sh` 即可，不必重開機。
+- 這些限制**可能來自 agent 工作階段的執行環境而非機器本身**。2026-12-10 再確認：手工 swiftc 建置也被同一層擋下（`swift-plugin-server` 被拒套用巢狀 sandbox，`@State`／`@Observable` 巨集無法展開），其他 MCP 執行環境（node_repl）亦不可用。若在你自己的 Terminal 裡 `mv ~/.hermes/...` 與 `xcodebuild` 都正常，代表機器沒壞、只有 agent 環境受限。
+- 但**模擬器 runtime 缺失是機器等級的**（`~/Library/Developer/CoreSimulator/Profiles/Runtimes/` 不存在；讀取不受 sandbox 影響），使用者的 Terminal 同樣沒有。打包因此有兩條路：
 
-**重開機後**（或確認在一般 Terminal 可建置時）依序執行：
+**路徑一：只打包（不跑 UI 測試）**——不必重開機，在自己的 Terminal 執行：
 
 ```bash
-xcodebuild -downloadPlatform iOS          # 補回模擬器 runtime
-sh scripts/finish-release.sh              # 建置 → 測試 → 打包 → 發佈
+SKIP_UI_TESTS=1 sh scripts/finish-release.sh   # 裝置封存 → 未簽章 IPA → 發佈 v1.0
 ```
 
-`scripts/finish-release.sh` 會先檢查環境（`xcodebuild` 可用、模擬器存在），有問題就直接說明，而不是做到一半才失敗。
+`build-ipa.sh` 的未簽章流程走 `generic/platform=iOS`，不需要模擬器（v1.0.2 當時就是這樣建出來的）。**這條路產出的版本沒有跑 UI 測試，發佈說明要如實標註。**
+
+**路徑二：完整流程**——先重開機（CoreSimulator 服務與凍結的暫存狀態需要重設），再執行：
+
+```bash
+xcodebuild -downloadPlatform iOS          # 補回模擬器 runtime（數 GB）
+sh scripts/finish-release.sh              # 建置 → UI 測試 → 打包 → 發佈
+```
+
+下載完 runtime 後若 `xcrun simctl list devices available` 還是看不到 `iPhone 17`，先在 Xcode 裡建一台同名模擬器裝置。
+
+`scripts/finish-release.sh` 會先檢查環境（`xcodebuild` 可用、模擬器存在），有問題就直接說明，而不是做到一半才失敗；`SKIP_UI_TESTS=1`（2026-12-10 新增）則跳過模擬器檢查與 UI 測試、直接打包發佈。
 
 ## 上一次重新上傳修掉
 
