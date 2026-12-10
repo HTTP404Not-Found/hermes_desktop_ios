@@ -2,6 +2,21 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// A model pick waiting for the session that will carry it — the desktop's
+/// composer pick: `session.create` takes it as the new session's override.
+struct ModelPick: Equatable {
+    var provider: String?
+    var model: String
+}
+
+/// The gateway's expensive-model guard answer, held until the user decides:
+/// `config.set` came back `confirm_required` and the switch did not land.
+struct ModelSwitchConfirm: Equatable {
+    var provider: String?
+    var model: String
+    var message: String
+}
+
 /// Single source of truth for everything the UI shows.
 @MainActor
 @Observable
@@ -74,6 +89,20 @@ final class HermesStore {
     /// The approvals and clarifies the gateway is blocked on.
     private(set) var pendingPrompts: [HermesGatewaySocket.ServerRequest] = []
     var selectedModelID: String?
+    /// The provider beside `selectedModelID`, so a model pick can go back
+    /// out as `"<model> --provider <provider>"` the way the desktop does.
+    var selectedModelProvider: String?
+    /// A model picked before any session exists. The desktop persists a
+    /// composer pick and `session.create` carries it as the new session's
+    /// override; the phone does the same until the first turn creates one.
+    var modelPickStash: ModelPick?
+    /// Bumped when a bare `/model` should open the model picker — the state
+    /// layer has no sheets, so the chat surface watches this and presents it.
+    var modelPickerOpenRequest = 0
+    /// An expensive-model pick came back `confirm_required`: the switch did
+    /// not land. The chat surface asks, then re-sends the same switch
+    /// confirmed.
+    var modelSwitchConfirm: ModelSwitchConfirm?
     var draft = ""
     /// Images the user attached to the next message. They stay on the phone
     /// until the turn is sent.
@@ -927,10 +956,28 @@ final class HermesStore {
             if let generation = snapshot.object?["execution_generation"]?.number {
                 executionGenerations[runtime] = Int(generation)
             }
+            // The resumed session's own model — one pinned to another model
+            // must not keep painting the profile default in the toolbar.
+            if let info = snapshot.object?["info"]?.object,
+               let model = info["model"]?.string, !model.isEmpty {
+                selectedModelID = model
+                selectedModelProvider = info["provider"]?.string
+            }
             return runtime
         }
 
-        let created = try await socket.call("session.create", params: ["source": .string("desktop")])
+        // A model picked before this session existed rides along as the
+        // creation override — the desktop's composer pick, and the gateway
+        // reads `model`/`provider` here as a client override.
+        var createParams: [String: HermesValue] = ["source": .string("desktop")]
+        if let stash = modelPickStash {
+            createParams["model"] = .string(stash.model)
+            if let provider = stash.provider {
+                createParams["provider"] = .string(provider)
+            }
+            modelPickStash = nil
+        }
+        let created = try await socket.call("session.create", params: createParams)
         guard let fields = created.object,
               let runtime = fields["session_id"]?.string, !runtime.isEmpty,
               let stored = fields["stored_session_id"]?.string, !stored.isEmpty
@@ -1276,19 +1323,96 @@ final class HermesStore {
             modelProviders = options.providers ?? []
             if selectedModelID == nil {
                 selectedModelID = options.model
+                selectedModelProvider = options.provider
             }
         }
     }
 
-    /// Switch the model the gateway runs the next turn with.
+    /// The settings page's switch: a profile-wide assignment over REST, the
+    /// same door as the desktop's Settings → Model. Optimistic, and rolled
+    /// back when the gateway refuses — a failed pick must not keep painting
+    /// as if it landed.
     func selectModel(provider: String, model: String) async {
+        let previousModel = selectedModelID
+        let previousProvider = selectedModelProvider
         selectedModelID = model
+        selectedModelProvider = provider
         do {
             try await client.setModel(provider: provider, model: model)
             modelInfo = try? await client.modelInfo()
         } catch {
+            selectedModelID = previousModel
+            selectedModelProvider = previousProvider
             lastError = Self.describe(error)
         }
+    }
+
+    /// The chat page's switch — the desktop ChatSurface's exact wire: a WS
+    /// `config.set` on the live session, key `model`, value
+    /// `"<model> --provider <provider>"`. The gateway owns persistence (a
+    /// session pin unless it decides otherwise), so this never rewrites the
+    /// profile default the way the settings page does.
+    ///
+    /// A session that is open but not resumed yet only carries its stored
+    /// key, and `config.set` refuses those with 4001 — the resume comes
+    /// first, the same read the fenced writes make. With no session at all
+    /// the pick is stashed for `session.create` to carry, exactly like the
+    /// desktop's composer pick.
+    func switchModel(provider: String?, model: String, confirmed: Bool = false) async {
+        guard !model.isEmpty else { return }
+        let previousModel = selectedModelID
+        let previousProvider = selectedModelProvider
+        selectedModelID = model
+        selectedModelProvider = provider
+        var runtime = runtimeSessionID ?? ""
+        if runtime.isEmpty, let stored = currentSessionID {
+            runtime = await slashResume(sessionID: stored)?.runtime ?? ""
+        }
+        guard !runtime.isEmpty else {
+            modelPickStash = ModelPick(provider: provider, model: model)
+            return
+        }
+        var params: [String: HermesValue] = [
+            "session_id": .string(runtime),
+            "key": .string("model"),
+            "value": .string(provider.map { "\(model) --provider \($0)" } ?? model),
+        ]
+        if confirmed {
+            params["confirm_expensive_model"] = .bool(true)
+        }
+        do {
+            let result = try await socket.call("config.set", params: params)
+            let fields = result.object ?? [:]
+            if fields["confirm_required"]?.bool == true {
+                // The expensive-model guard: the pick did NOT land. The
+                // desktop asks, then re-sends the same switch confirmed.
+                selectedModelID = previousModel
+                selectedModelProvider = previousProvider
+                modelSwitchConfirm = ModelSwitchConfirm(
+                    provider: provider, model: model,
+                    message: fields["confirm_message"]?.string ?? "")
+                return
+            }
+            if fields["deferred"]?.bool == true {
+                // A turn is streaming; the gateway stashed the pick for the
+                // next turn start. The desktop's exact copy
+                // (i18n zh-hant modelMenu.pickDeferred).
+                slashNote("\(model) 將從你的下一則訊息開始生效")
+            }
+            modelPickStash = nil
+        } catch {
+            selectedModelID = previousModel
+            selectedModelProvider = previousProvider
+            slashNote(Self.describe(error))
+        }
+    }
+
+    /// Re-send a confirmed expensive-model switch with the pick the alert
+    /// carried. The question clears first and the data rides in as a
+    /// parameter, so a dismissal race can never swallow the switch.
+    func confirmModelSwitch(_ pending: ModelSwitchConfirm) {
+        modelSwitchConfirm = nil
+        Task { await switchModel(provider: pending.provider, model: pending.model, confirmed: true) }
     }
 
     func loadProfiles() async {
@@ -1451,14 +1575,15 @@ extension HermesStore {
 
         case .model(let name):
             guard !name.isEmpty else {
-                slashNote("用法：/model 模型名稱，或到設定與模型切換。")
+                // The desktop's bare /model opens the model picker; the
+                // state layer has no sheets, so the chat surface watches
+                // this bump and presents it.
+                modelPickerOpenRequest += 1
                 return
             }
-            guard let sessionID = liveSessionID else {
-                slashNote("這個對話還沒有開始，先到設定與模型切換。")
-                return
-            }
-            await slashMutate(operation: "model", payload: ["model": .string(name)], sessionID: sessionID, reloadTranscript: false)
+            // The same wire the picker takes: config.set on the live
+            // session, no provider in the syntax — the gateway resolves it.
+            await switchModel(provider: nil, model: name)
 
         case .help:
             slashNote(Self.slashHelp)
@@ -1469,7 +1594,7 @@ extension HermesStore {
     static let slashHelp = """
     手機自己執行的指令：/stop 停止、/new 開新對話、/title 名稱、/undo [N] 撤銷、
     /retry 重試上一回合、/compress [--preview] [here N] 壓縮脈絡、/branch 分支、
-    /model 模型名稱、/help。其餘指令由閘道器或模型處理，直接送出即可。
+    /model [模型名稱]（不帶名稱時開啟模型選單）、/help。其餘指令由閘道器或模型處理，直接送出即可。
     """
 
     /// The live session id, or the stored one when nothing has run yet.

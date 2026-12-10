@@ -30,7 +30,7 @@ struct ModelPickerSheet: View {
                             Button {
                                 Task {
                                     isSwitching = true
-                                    await store.selectModel(provider: provider.slug, model: model)
+                                    await store.switchModel(provider: provider.slug, model: model)
                                     isSwitching = false
                                     dismiss()
                                 }

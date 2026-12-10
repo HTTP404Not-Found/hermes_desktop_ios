@@ -110,6 +110,9 @@ struct ChatHomeView: View {
             .onChange(of: store.draft) { _, value in
                 loadSlashEntries(for: value)
             }
+            .onChange(of: store.modelPickerOpenRequest) { _, _ in
+                showModelPicker = true
+            }
             .task {
                 #if DEBUG
                 // A test cannot drive the system photo picker, so one can hand
@@ -133,6 +136,22 @@ struct ChatHomeView: View {
                 ModelPickerSheet()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+            }
+            // The expensive-model guard's question: the gateway's own
+            // confirm_message is the body; confirming re-sends the same
+            // switch with confirm_expensive_model, the desktop's flow.
+            .alert(
+                "切換模型？",
+                isPresented: Binding(
+                    get: { store.modelSwitchConfirm != nil },
+                    set: { if !$0 { store.modelSwitchConfirm = nil } }
+                ),
+                presenting: store.modelSwitchConfirm
+            ) { pending in
+                Button("確認切換") { store.confirmModelSwitch(pending) }
+                Button("取消", role: .cancel) { }
+            } message: { pending in
+                Text(pending.message)
             }
             .sheet(isPresented: $showPreview) {
                 PreviewPane()

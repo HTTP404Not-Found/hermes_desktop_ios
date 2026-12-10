@@ -71,6 +71,19 @@
     滾動錨點在按鈕動作內完成（記下讀者所在列 → 載入 → 僅在前置成功時 scrollTo 該列），
     不用殘留的 @State。桌面版的兩段式（先展開已 materialize 的 DOM 視窗、再抓取）與其
     showNewer 同屬虛擬化渲染產物；手機版一次渲染所載全部，只做抓取段。
+14. **模型切換雙通道**（2026-12-11）。聊天頁的模型選擇器（ModelPickerSheet；頂部模型入口
+    與裸 `/model` 都會開啟）走 WS `config.set`：key=model、value=`"<model> --provider
+    <provider>"`、scope 空＝session（持久性由閘道器決定），對齊桌面版 ChatSurface 的 wire。
+    無 live session→4001；忙碌且未確認→deferred（下一回合開始生效）；EXPENSIVE_MODELS
+    （claude-opus-5／gpt-6）未確認→confirm_required，帶 confirm_expensive_model=true 才落地。
+    無 session 的 pick 存 `modelPickStash`，由 `session.create` 的 `model`／`provider` 帶入
+    （閘道器的 create override 語意）。設定頁的全域指派走 REST `POST /api/model/set`
+    （profile-wide）：scope 必填——缺 scope／provider／model 鍵→422（先判 `"scope" not in
+    body`，否則空字串會誤回 400）、scope 值非法→400；scope=main 改主模型；scope=auxiliary
+    空 task 重指派所有既有槽、有名 task 只改該槽，只寫 provider／model、main 不受影響
+    （web_models.py:136-154、web_routers/models.py:401-452）。**未移植（已知差異）**：
+    `--once`／`--reasoning`／`--global` flag、MoA／secondary 的 `--session` scope、
+    `session.info` 事件的 model 重解析。
 
 ---
 

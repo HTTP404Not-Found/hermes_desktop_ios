@@ -125,6 +125,17 @@ def make_session(sid, title, preview, cwd, branch, model, provider, last_active,
 
 STATE = {
     "model": {"provider": "anthropic", "model": "claude-sonnet-4-5"},
+    # A session.create model override waiting for its lazy row, and a pick
+    # stashed while the session was busy — the gateway keeps both the same
+    # way (a create override, pending_model_switch until the next turn).
+    "create_model_overrides": {},
+    "pending_model_switch": {},
+    # 輔助指派（標題／摘要／影像）持久化於此，設定頁與 GET 同源。
+    "auxiliary_tasks": [
+        {"task": "title", "label": "對話標題", "hint": "為新對話產生標題", "provider": "anthropic", "model": "claude-haiku-4-5"},
+        {"task": "summarize", "label": "摘要", "hint": "壓縮舊訊息", "provider": "anthropic", "model": "claude-haiku-4-5"},
+        {"task": "vision", "label": "影像", "hint": "處理附件圖片", "provider": None, "model": None, "inherit_from": "main"},
+    ],
     # The subagent runs the mock announced, keyed by session: the roster RPC
     # reports them so the app's poll does not drop the live ones.
     "subagents": {},
@@ -887,6 +898,18 @@ def find_session(sid):
         if row["id"] == sid:
             return row
     return None
+
+
+def parse_model_switch_value(value):
+    """The `config.set` model value: `<model> [--provider p] [--session|--once|--global] ...`.
+    Only the model and provider matter to the mock; the flags ride along."""
+    parts = (value or "").split()
+    model = parts[0] if parts else ""
+    provider = ""
+    for index, part in enumerate(parts):
+        if part == "--provider" and index + 1 < len(parts):
+            provider = parts[index + 1]
+    return model, provider
 
 
 def ok(**extra):
@@ -1937,23 +1960,39 @@ def r_model_info(m, q, body):
 
 
 def r_model_options(m, q, body):
+    current = STATE["model"]["provider"]
     return 200, {
         "model": STATE["model"]["model"],
-        "provider": STATE["model"]["provider"],
+        "provider": current,
         "providers": [
-            {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], "total_models": 3, "is_current": True, "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "ANTHROPIC_API_KEY", "featured_models": ["claude-sonnet-4-5"]},
-            {"slug": "openai", "name": "OpenAI", "models": ["gpt-5", "gpt-5-mini", "o4"], "total_models": 3, "is_current": False, "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "OPENAI_API_KEY", "featured_models": ["gpt-5"]},
-            {"slug": "nous", "name": "Nous", "models": ["hermes-4-70b", "hermes-4-14b"], "total_models": 2, "is_current": False, "source": "catalog", "auth_type": "oauth", "authenticated": False, "warning": "尚未登入 Nous 帳號", "free_tier": True},
-            {"slug": "ollama", "name": "Ollama（本機）", "models": ["qwen3:32b", "llama4:16b"], "total_models": 2, "is_current": False, "source": "local", "auth_type": "none", "authenticated": True, "api_url": "http://127.0.0.1:11434"},
+            {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5", "claude-opus-5"], "total_models": 4, "is_current": current == "anthropic", "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "ANTHROPIC_API_KEY", "featured_models": ["claude-sonnet-4-5"]},
+            {"slug": "openai", "name": "OpenAI", "models": ["gpt-5", "gpt-5-mini", "o4", "gpt-6"], "total_models": 4, "is_current": current == "openai", "source": "catalog", "auth_type": "api_key", "authenticated": True, "key_env": "OPENAI_API_KEY", "featured_models": ["gpt-5"]},
+            {"slug": "nous", "name": "Nous", "models": ["hermes-4-70b", "hermes-4-14b"], "total_models": 2, "is_current": current == "nous", "source": "catalog", "auth_type": "oauth", "authenticated": False, "warning": "尚未登入 Nous 帳號", "free_tier": True},
+            {"slug": "ollama", "name": "Ollama（本機）", "models": ["qwen3:32b", "llama4:16b"], "total_models": 2, "is_current": current == "ollama", "source": "local", "auth_type": "none", "authenticated": True, "api_url": "http://127.0.0.1:11434"},
         ],
     }
 
 
 def r_model_set(m, q, body):
+    # 設定頁的全域指派：缺 scope/provider/model 鍵回 422，scope 值非法回 400；
+    # auxiliary 空 task 重指派所有既有槽，有名 task 只改該槽，只寫 provider/model。
     body = body or {}
-    if body.get("model"):
-        STATE["model"] = {"provider": body.get("provider") or STATE["model"]["provider"], "model": body["model"]}
-    return ok(**STATE["model"])
+    if "scope" not in body or not body.get("provider") or not body.get("model"):
+        return 422, {"ok": False, "detail": "scope, provider and model are required"}
+    scope = body["scope"]
+    if scope not in ("main", "auxiliary"):
+        return 400, {"ok": False, "detail": "scope must be main or auxiliary"}
+    with LOCK:
+        if scope == "main":
+            STATE["model"] = {"provider": body["provider"], "model": body["model"]}
+        else:
+            task = body.get("task") or ""
+            for row in STATE["auxiliary_tasks"]:
+                if task and row["task"] != task:
+                    continue
+                row["provider"] = body["provider"]
+                row["model"] = body["model"]
+    return ok(scope=scope, provider=body["provider"], model=body["model"])
 
 
 def r_skills(m, q, body):
@@ -1969,7 +2008,7 @@ def r_skill_content(m, q, body):
         f"---\nname: {name}\ndescription: {skill.get('description') or ''}\n"
         f"category: {skill.get('category') or ''}\n---\n\n"
         f"# {name}\n\n{skill.get('description') or ''}\n\n"
-        "## 步驕\n\n1. 先讀懂目標與限制\n2. 產生具體、可驗證的結果\n3. 回報你做了什麼與沒做什麼\n"
+        "## 步驟\n\n1. 先讀懂目標與限制\n2. 產生具體、可驗證的結果\n3. 回報你做了什麼與沒做什麼\n"
     )
     return 200, {"name": name, "content": content, "path": f"/Users/you/.hermes/skills/{name}/SKILL.md"}
 
@@ -2434,13 +2473,11 @@ def r_provider_validate(m, q, body):
 
 
 def r_model_auxiliary(m, q, body):
+    with LOCK:
+        tasks = [dict(row) for row in STATE["auxiliary_tasks"]]
     return 200, {
         "main": {"model": STATE["model"]["model"], "provider": STATE["model"]["provider"]},
-        "tasks": [
-            {"task": "title", "label": "對話標題", "hint": "為新對話產生標題", "provider": "anthropic", "model": "claude-haiku-4-5"},
-            {"task": "summarize", "label": "摘要", "hint": "壓縮舊訊息", "provider": "anthropic", "model": "claude-haiku-4-5"},
-            {"task": "vision", "label": "影像", "hint": "處理附件圖片", "provider": None, "model": None, "inherit_from": "main"},
-        ],
+        "tasks": tasks,
     }
 
 
@@ -2848,6 +2885,9 @@ CONTRACT_PARAMS = {
     # The fenced session write the slash commands go through: one identity, the
     # revision and generation it must find, and the operation's payload.
     "session.mutate": {"session_id", "request_id", "expected_revision", "operation", "payload", "expected_generation"},
+    # The model switch the chat picker and /model go through: the gateway
+    # dispatches on `key`, and a session-scoped write takes the runtime id.
+    "config.set": {"session_id", "key", "value", "scope", "confirm_expensive_model", "profile"},
     # The tapback write: one author's emoji on a row, or a clear.
     "message.react": {"session_id", "row_id", "newest_role", "emoji", "author"},
     "session.interrupt": {"session_id", "expected_hosted_task_id", "resume"},
@@ -2946,6 +2986,63 @@ class SocketSession:
             self.error(request_id, 4001, "session not found")
         return stored
 
+    #: The models the mock prices above its default: switching to one comes
+    #: back `confirm_required` until a confirmed round-trip, the way the
+    #: gateway's expensive-model guard does.
+    EXPENSIVE_MODELS = {"claude-opus-5", "gpt-6"}
+
+    def handle_config_set(self, request_id, params):
+        """The model switch: `config.set` on the live session, dispatched on
+        `key`. Only `model` is wired — the phone writes no other key — and
+        anything else gets the gateway's 4002 for an unknown key."""
+        key = params.get("key") or ""
+        if key != "model":
+            self.error(request_id, 4002, "unknown config key: %s" % key)
+            return
+        # A session-scoped write takes the runtime id, never the stored key —
+        # live_session refuses anything else with 4001.
+        stored = self.live_session(request_id, "config.set", params)
+        if stored is None:
+            return
+        model, provider = parse_model_switch_value(params.get("value") or "")
+        if not model:
+            self.error(request_id, 4002, "config.set model requires a model name")
+            return
+        confirmed = bool(params.get("confirm_expensive_model"))
+        busy = bool(self.turn_thread and self.turn_thread.is_alive())
+        if busy and not confirmed:
+            # The gateway stashes the pick for the NEXT turn start; the
+            # answer carries `deferred` and the display model, not the live
+            # one (methods_config_set._stash_pending_model_switch).
+            with LOCK:
+                STATE["pending_model_switch"][stored] = {"model": model, "provider": provider}
+            self.result(request_id, {
+                "key": key, "value": model, "warning": "", "confirm_required": False,
+                "confirm_message": "", "scope": "session", "deferred": True})
+            return
+        if model in self.EXPENSIVE_MODELS and not confirmed:
+            message = "這個模型比目前使用的一般模型昂貴，確定要切換嗎？"
+            self.result(request_id, {
+                "key": key, "value": model, "warning": message, "confirm_required": True,
+                "confirm_message": message, "scope": "session"})
+            return
+        self.apply_model_switch(stored, model, provider)
+        self.result(request_id, {
+            "key": key, "value": model, "warning": "", "confirm_required": False,
+            "confirm_message": "", "scope": "session"})
+
+    def apply_model_switch(self, stored, model, provider):
+        """Land a switch on the session: the lazy row when there is one, the
+        create override when the row has not been minted yet."""
+        with LOCK:
+            row = find_session(stored)
+            if row is not None:
+                row["model"] = model
+                if provider:
+                    row["provider"] = provider
+            elif model:
+                STATE["create_model_overrides"][stored] = [model, provider]
+
     def send(self, payload):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         with self.write_lock:
@@ -2995,6 +3092,14 @@ class SocketSession:
         self.turn_cancel.clear()
         try:
             self.event("message.start", session_id, {"turn_id": turn_id})
+            # A pick stashed while the session was busy lands at the turn
+            # start, the way the gateway does it — the display model the
+            # deferred answer promised is the model this turn runs with.
+            with LOCK:
+                stored_id = LIVE.get(session_id, session_id)
+                pending = STATE["pending_model_switch"].pop(stored_id, None)
+            if pending:
+                self.apply_model_switch(stored_id, pending["model"], pending.get("provider") or "")
             for chunk in ("先看一下目前的狀態，", "再決定下一步。"):
                 self.event("reasoning.delta", session_id, {"turn_id": turn_id, "text": chunk})
                 time.sleep(0.12)
@@ -3250,12 +3355,19 @@ class SocketSession:
             # The row is created lazily, on the first prompt — a draft would
             # otherwise leave an empty session behind.
             runtime, stored = mint_session()
+            # A client override rides the creation the way the gateway's
+            # create_overrides does: the lazy row materializes with it.
+            override_model = (params.get("model") or "").strip()
+            override_provider = (params.get("provider") or "").strip()
+            if override_model:
+                with LOCK:
+                    STATE["create_model_overrides"][stored] = [override_model, override_provider]
             self.result(request_id, {
                 "session_id": runtime,
                 "stored_session_id": stored,
                 "message_count": 0,
                 "messages": [],
-                "info": {"model": "claude-sonnet-4-5", "tools": {}, "skills": {},
+                "info": {"model": override_model or "claude-sonnet-4-5", "tools": {}, "skills": {},
                          "cwd": "/Users/you/Documents/hermes_ios", "branch": "main", "lazy": True},
             })
         elif method == "session.resume":
@@ -3270,6 +3382,7 @@ class SocketSession:
                     if runtime is None and find_session(stored) is not None:
                         runtime, _ = mint_session(stored)
                 rows = STATE["messages"].get(stored, [])
+                row = find_session(stored)
             if runtime is None:
                 self.error(request_id, 4007, "session not found")
             else:
@@ -3285,7 +3398,11 @@ class SocketSession:
                     "status": "idle",
                     "revision": fence[0],
                     "execution_generation": fence[1],
-                    "info": {"model": "claude-sonnet-4-5", "cwd": "/Users/you/Documents/hermes_ios", "branch": "main"},
+                    # The session's own model — a pinned session must resume
+                    # with the model it runs, not a global default.
+                    "info": {"model": (row or {}).get("model") or "claude-sonnet-4-5",
+                             "provider": (row or {}).get("provider") or "anthropic",
+                             "cwd": "/Users/you/Documents/hermes_ios", "branch": "main"},
                 })
         elif method == "session.mutate":
             sid = params.get("session_id") or ""
@@ -3432,9 +3549,11 @@ class SocketSession:
             text = params.get("text") or ""
             with LOCK:
                 if find_session(stored) is None:
+                    override = STATE["create_model_overrides"].pop(stored, None)
                     STATE["sessions"].insert(0, make_session(
                         stored, text[:40] or "新對話", text[:120], "/Users/you/Documents/hermes_ios", "main",
-                        "claude-sonnet-4-5", "anthropic", iso(NOW), is_active=True))
+                        override[0] if override else "claude-sonnet-4-5",
+                        override[1] if override else "anthropic", iso(NOW), is_active=True))
                     STATE["messages"][stored] = []
                 rows = STATE["messages"].setdefault(stored, [])
                 rows.append({
@@ -3610,6 +3729,8 @@ class SocketSession:
             })
         elif method == "plugins.manage":
             self.result(request_id, self.plugins_manage(params))
+        elif method == "config.set":
+            self.handle_config_set(request_id, params)
         else:
             self.error(request_id, -32601, f"mock gateway: unknown method {method}")
 

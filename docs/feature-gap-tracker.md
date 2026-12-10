@@ -70,7 +70,6 @@
 | F1 | `/steer` 引導執行中的回合 | slash-session-commands.ts:356-397、session.steer RPC | 未移植，送出後當提示詞 | 未補 |
 | F2 | `/queue` 排入下一回合 | slash-session-commands.ts:399-414、composer-queue | 未移植 | 未補 |
 | F3 | `/usage` 用量報告 | gateway_chat_commands.py:153-172（slash.exec + last-turn receipt） | 未移植 | 未補 |
-| F4 | 裸 `/model` 開模型選擇器 | slash-session-commands.ts（桌面開 picker） | 只給用法提示 | 未補 |
 
 ## 已補（不要重做）
 
@@ -122,3 +121,20 @@ mock 分頁（offset／before_cursor／has_more／next_cursor）＋種子列序�
 **已知差異（桌面版虛擬化產物，非最終定案）**：桌面版兩段式 showEarlier（先展開已
 materialize 的 DOM 視窗、再抓取）——手機版一次渲染所載全部，只做抓取段；showNewer
 （顯示更新的訊息）未移植，「回到最新」按鈕涵蓋跳回。型別檢查 0 errors／22 warnings。
+
+**模型切換（2026-12-11，F4）**：聊天頁的模型選擇器（ModelPickerSheet；頂部模型入口與裸
+`/model` 都會開啟）改走 WS `config.set`（key=model、value=`"<model> --provider <provider>"`、
+scope 空＝session，持久性由閘道器決定）：有 live session 直接切換；忙碌且未確認→deferred
+（下一回合開始生效，附提示）；高成本模型（claude-opus-5／gpt-6）未確認→confirm_required
+（「切換模型？」確認框，取消則回滾）；無 live session 的 pick 存 `modelPickStash`，由
+`session.create` 的 `model`／`provider` 帶入。設定頁的全域指派本就走 REST `/api/model/set`
+（既有程式碼已送 scope）；本輪把 mock 的 scope 契約對齊真閘道器：缺 scope／provider／model
+鍵→422、scope 值非法→400、auxiliary 空 task 重指派所有既有槽（有名 task 只改該槽）、只寫
+provider／model、main 不受影響。mock 同時去重（模型三個 handler 與 ROUTES 各兩份）：
+`r_model_set` 重寫、`r_model_options` 的 is_current 改動態計算並補 claude-opus-5／gpt-6、
+新增 `STATE["auxiliary_tasks"]` 三槽種子（title／summarize／vision）讓 GET
+`/api/model/auxiliary` 與設定頁同源。端對端實測 32/32（scripts/test-model-mock.py，隨庫
+保存：REST scope 契約含 422／400／全槽重指派／有名 task，＋WS config.set 信封、4001／4002、
+confirm 往返、deferred、create override）。**未移植（已知差異）**：`--once`／`--reasoning`／
+`--global` flag、MoA／secondary 的 `--session` scope、`session.info` 事件的 model 重解析。
+型別檢查 0 errors／22 warnings。

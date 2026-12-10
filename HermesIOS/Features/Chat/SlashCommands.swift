@@ -61,8 +61,9 @@ struct SessionMutationIdentity: Hashable {
 /// not text — sending them as a prompt only feeds "/undo" to the model.
 ///
 /// Commands the desktop also runs but the phone does not yet (`/steer`,
-/// `/queue`, `/usage`, and the bare `/model` picker) are not parsed here, so
-/// they fall through to the gateway or the model unchanged.
+/// `/queue`, `/usage`) are not parsed here, so they fall through to the
+/// gateway or the model unchanged. The bare `/model` IS parsed — it opens
+/// the model picker, the way the desktop's does.
 enum SlashCommand: Equatable {
     /// Stop the running turn.
     case stop
@@ -79,7 +80,7 @@ enum SlashCommand: Equatable {
     /// Branch the conversation into a new one. The gateway's branch copies
     /// the transcript as it stands and carries no title.
     case branch
-    /// Switch this conversation's model; an empty name is a usage hint.
+    /// Switch this conversation's model; an empty name opens the model picker.
     case model(name: String)
     /// What the phone can do, without asking the agent.
     case help
