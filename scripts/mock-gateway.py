@@ -631,6 +631,16 @@ def transcript_for(sid):
             "content": "| 輸出編號 | 嚴重度 | 阻斷/高/中/低 |\n| --- | --- | --- |\n| 1 | 高 | 是 |\n| 2 | 中 | 否 |",
             "timestamp": ago(minutes=18),
         },
+        # A background process the gateway reports: it is not prose, and the
+        # desktop draws it as its own expandable line.
+        {
+            "id": 9,
+            "role": "assistant",
+            "display_kind": "process_complete",
+            "display_metadata": {"display_text": "Background Process Failed (exit 1): bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh"},
+            "content": "[IMPORTANT: Background process proc_b3bff4b3cef9 exited (exit code 1).\nCommand: bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh\nOutput:\n\n===> Starting restore\nline two of output\n\nline after a blank line\nstill part of the same process]",
+            "timestamp": ago(minutes=17),
+        },
         # A long reply, so the conversation is taller than the screen and the
         # transcript can actually be scrolled.
         {
@@ -641,16 +651,6 @@ def transcript_for(sid):
                 for index in range(1, 15)
             ),
             "timestamp": ago(minutes=16),
-        },
-        # A background process the gateway reports: it is not prose, and the
-        # desktop draws it as its own expandable line.
-        {
-            "id": 9,
-            "role": "assistant",
-            "display_kind": "process_complete",
-            "display_metadata": {"display_text": "Background Process Failed (exit 1): bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh"},
-            "content": "[IMPORTANT: Background process proc_b3bff4b3cef9 exited (exit code 1).\nCommand: bash /home/ubuntu/.hermes/cache/scratch/jetson-autorestore.sh\nOutput:\n\n===> Starting restore\nline two of output\n\nline after a blank line\nstill part of the same process]",
-            "timestamp": ago(minutes=17),
         },
     ]
 
@@ -1688,13 +1688,43 @@ def r_session_messages(m, q, body):
     if not find_session(sid):
         return 404, {"detail": "Session not found"}
     messages = STATE["messages"].get(sid, [])
-    # `order=latest` is the newest page, still chronological — what the app
-    # opens a conversation on.
     limit = int((q.get("limit") or [len(messages)])[0] or len(messages))
-    if (q.get("order") or ["oldest"])[0] == "latest":
-        page = messages[-limit:] if limit else []
+    order = (q.get("order") or ["oldest"])[0]
+    offset = int((q.get("offset") or ["0"])[0])
+    before = (q.get("before_cursor") or [None])[0]
+
+    def numbered(row):
+        try:
+            return int(row.get("id"))
+        except (TypeError, ValueError):
+            return None
+
+    if before:
+        # "before:<row_id>" — the page of rows older than that row: the
+        # gateway pages the transcript backward with a cursor
+        # (persistence/.../transcript_paging.py).
+        try:
+            before_id = int(str(before).split(":", 1)[1])
+        except (IndexError, ValueError):
+            return 400, {"detail": "invalid before_cursor"}
+        older = [r for r in messages if numbered(r) is not None and numbered(r) < before_id]
+        page = older[-limit:] if limit else []
+        first = numbered(page[0]) if page else None
+        has_more = first is not None and any(numbered(r) is not None and numbered(r) < first for r in messages)
+        next_cursor = f"before:{first}" if has_more else None
     else:
-        page = messages[:limit]
+        # `order=latest` is the newest page, still chronological — what the
+        # app opens a conversation on; an explicit offset pages from the
+        # start, the way the gateway anchors explicit reads.
+        base = messages[offset:] if offset else messages
+        if order == "latest":
+            page = base[-limit:] if limit else []
+        else:
+            page = base[:limit] if limit else base
+        first = numbered(page[0]) if page else None
+        has_more = order == "latest" and first is not None and any(
+            numbered(r) is not None and numbered(r) < first for r in messages)
+        next_cursor = f"before:{first}" if has_more else None
     # Reactions live apart from the rows (REACTIONS); the gateway serves
     # them inside each row's display metadata, so merge them in here the
     # same way and a reload shows them.
@@ -1707,11 +1737,17 @@ def r_session_messages(m, q, body):
             meta["reactions"] = rx
             msg["display_metadata"] = meta
         served.append(msg)
+    pagination = {"limit": limit, "offset": offset, "order": order, "returned": len(page)}
+    if before or order == "latest":
+        # The gateway reports the backward-paging state on latest-style
+        # reads (web_routers/sessions.py get_session_messages).
+        pagination["has_more"] = has_more
+        pagination["next_cursor"] = next_cursor
     return 200, {
         "session_id": sid,
         "messages": served,
         "profile": "default",
-        "pagination": {"limit": limit, "offset": 0, "order": (q.get("order") or ["oldest"])[0], "returned": len(page)},
+        "pagination": pagination,
     }
 
 

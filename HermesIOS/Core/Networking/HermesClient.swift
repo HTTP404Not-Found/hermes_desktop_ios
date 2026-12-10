@@ -375,16 +375,21 @@ actor HermesClient {
         id: String,
         limit: Int = 100,
         offset: Int = 0,
-        order: String = "oldest"
+        order: String = "oldest",
+        beforeCursor: String? = nil
     ) async throws -> SessionMessagesResponse {
-        try await get(
-            "/api/sessions/\(id.pathEscaped)/messages",
-            query: [
-                URLQueryItem(name: "limit", value: String(limit)),
-                URLQueryItem(name: "offset", value: String(offset)),
-                URLQueryItem(name: "order", value: order),
-            ]
-        )
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let beforeCursor, !beforeCursor.isEmpty {
+            // The cursor read drops offset and order, the way the desktop's
+            // wrapper sends it (apps/desktop/src/api/sessions.ts): the
+            // gateway refuses offset > 0 or order = oldest alongside a
+            // cursor (web_routers/sessions.py _parse_before_cursor).
+            query.append(URLQueryItem(name: "before_cursor", value: beforeCursor))
+        } else {
+            query.append(URLQueryItem(name: "offset", value: String(offset)))
+            query.append(URLQueryItem(name: "order", value: order))
+        }
+        return try await get("/api/sessions/\(id.pathEscaped)/messages", query: query)
     }
 
     func searchSessions(query: String) async throws -> [SessionSearchResult] {

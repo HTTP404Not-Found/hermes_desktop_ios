@@ -474,6 +474,21 @@ struct SessionMessagesResponse: Codable, Hashable {
     var sessionID: String?
     var messages: [SessionMessage]?
     var profile: String?
+    var pagination: TranscriptPagination?
+}
+
+/// The transcript page state the gateway reports: on a latest-style page,
+/// `hasMore` says older history exists and `nextCursor` addresses the page
+/// before the loaded window (hermes_cli/web_routers/sessions.py
+/// get_session_messages; the paging itself is backward,
+/// persistence/.../transcript_paging.py).
+struct TranscriptPagination: Codable, Hashable {
+    var limit: Int?
+    var offset: Int?
+    var order: String?
+    var returned: Int?
+    var hasMore: Bool?
+    var nextCursor: String?
 }
 
 // MARK: - Models

@@ -8,7 +8,6 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | A5 | 時間軸軌（timeline rail）跳轉 | thread/timeline-rail.tsx:67-250 | 無 | 未補 |
-| A6 | 「顯示更早」分頁 | thread/list.tsx:1746-1751 | 只抓單頁 200 筆 | 未補 |
 | A7 | Resume exhausted 覆蓋層＋重試 | resume-exhausted-overlay.tsx:13-33 | 無 | 未補 |
 | A8 | 插件卡片（plugin card） | thread/plugin-card.tsx:13-26 | 無 | 未補 |
 | A9 | 標題列「從此處分支」 | session-actions-menu.tsx:652-660 | 無 | 未補 |
@@ -111,3 +110,15 @@ mock 的 branch 現在會複製父轉錄並建立子列，與真閘道器一致�
 後，「全部標為已讀」應比照桌面版改清本機標記（水位的逐列切換與開啟自動清除則維持現狀，
 與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版未建模）。
 **待補**：C3 移到專案、C4–C6 專案／工作區分組與拖曳、C9 背景完成未讀點。
+
+**「顯示更早」分頁（2026-12-11，A6）**：轉錄分頁狀態走閘道器的向後游標
+（`pagination.has_more`／`next_cursor`；取頁用 `before_cursor`，不帶 offset／order——
+真閘道 `_parse_before_cursor` 對兩者回 400，桌面版包裝 `api/sessions.ts` 同樣不送）。
+`HermesStore.loadOlderMessages` 前置舊頁；`refreshTranscript` 換視窗時同步重讀分頁狀態；
+`startNewSession`／開啟失敗清空。UI：轉錄頂部「顯示更早的訊息」邊緣按鈕（文案＝i18n zh.ts
+showEarlier 轉繁體），滾動錨點在按鈕動作內（記列 → 載入 → 僅前置成功時 scrollTo）。
+mock 分頁（offset／before_cursor／has_more／next_cursor）＋種子列序修正（背景程序卡以前
+排在長回覆後，與列 id 時序相反）；端對端實測 22/22（/tmp/test_paging_mock.py）。
+**已知差異（桌面版虛擬化產物，非最終定案）**：桌面版兩段式 showEarlier（先展開已
+materialize 的 DOM 視窗、再抓取）——手機版一次渲染所載全部，只做抓取段；showNewer
+（顯示更新的訊息）未移植，「回到最新」按鈕涵蓋跳回。型別檢查 0 errors／22 warnings。

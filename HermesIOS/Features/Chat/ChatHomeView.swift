@@ -242,6 +242,40 @@ struct ChatHomeView: View {
                                 )
                             }
                         }
+                    // The desktop's "show earlier" edge button (thread/list.tsx
+                    // TranscriptEdgeButton; the copy is i18n zh.ts showEarlier).
+                    // The anchor lives inside the action, not in a stale @State:
+                    // remember the row the reader was at, load the older page,
+                    // and put that row back on screen only when the prepend
+                    // landed — an empty page leaves the reader untouched.
+                    if store.hasOlderMessages {
+                        Button {
+                            let anchor = store.turns.first?.id
+                            let countBefore = store.turns.count
+                            Task {
+                                await store.loadOlderMessages()
+                                guard store.turns.count > countBefore, let anchor else { return }
+                                proxy.scrollTo(anchor, anchor: .top)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if store.isLoadingOlderMessages {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 10))
+                                }
+                                Text("顯示更早的訊息")
+                                    .font(Typo.callout)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.textSecondary)
+                        .disabled(store.isLoadingOlderMessages)
+                    }
                     ForEach(store.turns) { turn in
                         MessageRow(turn: turn, accent: accent)
                             .id(turn.id)

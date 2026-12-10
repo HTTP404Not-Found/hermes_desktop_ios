@@ -36,6 +36,12 @@ final class HermesStore {
     // Data
     private(set) var sessions: [SessionInfo] = []
     private(set) var turns: [HermesTurn] = []
+    /// The transcript page state behind the "show earlier" control: the
+    /// gateway pages the transcript backward with a cursor
+    /// (web_routers/sessions.py get_session_messages).
+    private(set) var hasOlderMessages = false
+    private(set) var isLoadingOlderMessages = false
+    @ObservationIgnored private var transcriptNextCursor: String?
     private(set) var skills: [SkillInfo] = []
     private(set) var toolsets: [ToolsetInfo] = []
     private(set) var mcpServers: [McpServerSummary] = []
@@ -549,9 +555,13 @@ final class HermesStore {
             // messages reads as the wrong conversation.
             let response = try await client.sessionMessages(id: session.id, limit: 200, order: "latest")
             turns = HermesTurn.transcript(from: response.messages ?? [])
+            hasOlderMessages = response.pagination?.hasMore == true
+            transcriptNextCursor = response.pagination?.nextCursor
         } catch {
             lastError = Self.describe(error)
             turns = []
+            hasOlderMessages = false
+            transcriptNextCursor = nil
         }
     }
 
@@ -564,6 +574,9 @@ final class HermesStore {
         turns = []
         activeToolCalls = []
         pendingReasoning = ""
+        hasOlderMessages = false
+        isLoadingOlderMessages = false
+        transcriptNextCursor = nil
     }
 
     // MARK: - Attachments
@@ -1874,5 +1887,38 @@ extension HermesStore {
             order: "latest"
         ) else { return }
         turns = HermesTurn.transcript(from: response.messages ?? [])
+        // The reload replaces the window: the "show earlier" state belongs
+        // to the fresh page, not the one that was replaced (an edit or a
+        // regeneration lands here).
+        hasOlderMessages = response.pagination?.hasMore == true
+        transcriptNextCursor = response.pagination?.nextCursor
+    }
+
+    /// Prepend the page of history before the loaded window — the desktop's
+    /// "show earlier" (thread/list.tsx TranscriptEdgeButton; the gateway
+    /// pages the transcript backward with `before_cursor`,
+    /// persistence/.../transcript_paging.py). The cursor read carries no
+    /// offset and no order, the way the desktop's wrapper sends it
+    /// (api/sessions.ts). The scroll anchor stays with the caller: it knows
+    /// which row the reader was at.
+    func loadOlderMessages() async {
+        guard currentSessionID != nil, !isLoadingOlderMessages, hasOlderMessages,
+              let cursor = transcriptNextCursor else { return }
+        isLoadingOlderMessages = true
+        defer { isLoadingOlderMessages = false }
+        guard let sessionID = currentSessionID else { return }
+        do {
+            let response = try await client.sessionMessages(
+                id: sessionID, limit: 200, beforeCursor: cursor
+            )
+            let older = HermesTurn.transcript(from: response.messages ?? [])
+            hasOlderMessages = response.pagination?.hasMore == true
+            transcriptNextCursor = response.pagination?.nextCursor
+            guard !older.isEmpty else { return }
+            turns.insert(contentsOf: older, at: 0)
+            lastError = nil
+        } catch {
+            lastError = Self.describe(error)
+        }
     }
 }

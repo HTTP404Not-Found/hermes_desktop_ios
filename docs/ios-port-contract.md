@@ -60,6 +60,17 @@
     10 秒 write guard（桌面版 session-unread-remote.ts UNREAD_WRITE_GUARD_MS）：進行中的
     列表頁在 PATCH 之後落地時，guard 讓剛寫入的值壓過舊頁（`applyUnreadGuard`），寫入
     失敗則撤掉 guard。
+13. **轉錄向後分頁（「顯示更早」）**（2026-12-11）。分頁狀態在轉錄回應的
+    `pagination.has_more`／`next_cursor`（latest 式讀取才回報；真閘道
+    `web_routers/sessions.py get_session_messages`＋`transcript_paging.py` 向後分頁）。
+    取下一頁用 `before_cursor`，且**不帶 offset、不帶 order=oldest**（真閘道
+    `_parse_before_cursor` 對兩者直接回 400；桌面版包裝 `api/sessions.ts` 同樣不送）。
+    游標讀取回更早的一頁（時序）與新的 `has_more`／`next_cursor`；`refreshTranscript`
+    換掉視窗時必須同步重讀分頁狀態（編輯／重生成會經過它），`startNewSession` 清空。
+    UI：轉錄頂部「顯示更早的訊息」邊緣按鈕（文案＝i18n zh.ts showEarlier 轉繁體）；
+    滾動錨點在按鈕動作內完成（記下讀者所在列 → 載入 → 僅在前置成功時 scrollTo 該列），
+    不用殘留的 @State。桌面版的兩段式（先展開已 materialize 的 DOM 視窗、再抓取）與其
+    showNewer 同屬虛擬化渲染產物；手機版一次渲染所載全部，只做抓取段。
 
 ---
 
