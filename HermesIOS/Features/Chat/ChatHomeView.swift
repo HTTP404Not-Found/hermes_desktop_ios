@@ -10,6 +10,16 @@ struct ChatHomeView: View {
     @State private var showPreview = false
     @State private var showStatus = false
     @State private var showApprovals = false
+    /// The chat screen's own session store: rename and export live in
+    /// SessionsStore (the same client the list and detail screens use); the
+    /// rest of the actions menu rides on the shared store.
+    @State private var local = SessionsStore()
+    @State private var renameTarget: SessionInfo?
+    @State private var renameDraft = ""
+    @State private var deleteTarget: SessionInfo?
+    @State private var shareURL: URL?
+    @State private var showShare = false
+    @State private var notice: String?
     @State private var showClarify = false
     @State private var approvals = ApprovalQueue()
     @State private var clarify = ClarifyModel()
@@ -136,6 +146,35 @@ struct ChatHomeView: View {
                 ModelPickerSheet()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+            }
+            .task { await local.configure(with: settings) }
+            .alert("重新命名對話", isPresented: renameBinding) {
+                TextField("對話名稱", text: $renameDraft)
+                Button("取消", role: .cancel) { renameTarget = nil }
+                Button("儲存") { commitRename() }
+            } message: {
+                Text("新名稱會寫回伺服器上的這場對話。")
+            }
+            .confirmationDialog(
+                "刪除這場對話？",
+                isPresented: deleteBinding,
+                titleVisibility: .visible
+            ) {
+                Button("刪除", role: .destructive) { commitDelete() }
+                Button("取消", role: .cancel) { deleteTarget = nil }
+            } message: {
+                Text("刪除後無法復原，連同它的訊息紀錄一起移除。")
+            }
+            .sheet(isPresented: $showShare) {
+                SessionShareSheet(items: shareURL.map { [$0] as [Any] } ?? [])
+            }
+            .overlay(alignment: .top) {
+                if let notice {
+                    InlineBanner(kind: .success, title: notice)
+                        .padding(.horizontal, Metrics.space4)
+                        .padding(.top, Metrics.space2)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
             // The expensive-model guard's question: the gateway's own
             // confirm_message is the body; confirming re-sends the same
@@ -472,11 +511,52 @@ struct ChatHomeView: View {
 
     // MARK: - Chrome
 
+    private var currentSession: SessionInfo? {
+        guard let id = store.currentSessionID else { return nil }
+        return store.sessions.first(where: { $0.id == id })
+    }
+
     private var currentTitle: String {
-        guard let id = store.currentSessionID,
-              let session = store.sessions.first(where: { $0.id == id })
-        else { return "新對話" }
-        return session.displayTitle
+        currentSession?.displayTitle ?? "新對話"
+    }
+
+    private var renameBinding: Binding<Bool> {
+        Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )
+    }
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        )
+    }
+
+    private func commitRename() {
+        guard let session = renameTarget else { return }
+        renameTarget = nil
+        Task {
+            if await local.rename(session, to: renameDraft) {
+                await store.loadSessions()
+                flash("已更新對話名稱。")
+            }
+        }
+    }
+
+    private func commitDelete() {
+        guard let session = deleteTarget else { return }
+        deleteTarget = nil
+        Task { await store.deleteSession(session) }
+    }
+
+    private func flash(_ message: String) {
+        notice = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            if notice == message { notice = nil }
+        }
     }
 
     @ToolbarContentBuilder
@@ -525,6 +605,66 @@ struct ChatHomeView: View {
                     showPreview = true
                 } label: {
                     Label("預覽", systemImage: "rectangle.split.2x1")
+                }
+                if let session = currentSession {
+                    // The desktop wraps the chat title in the session-actions
+                    // menu; the phone puts the same verbs in the title bar's
+                    // overflow menu. Surface verbs (open in terminal, new
+                    // window, move to project, colours) have no phone side.
+                    Divider()
+                    Button {
+                        renameDraft = session.displayTitle
+                        renameTarget = session
+                    } label: {
+                        Label("重新命名", systemImage: "pencil")
+                    }
+                    Button {
+                        Task { await store.setPinned(session, pinned: !(session.pinned == true)) }
+                    } label: {
+                        Label(session.pinned == true ? "取消置頂" : "置頂", systemImage: "pin")
+                    }
+                    Button {
+                        Task { await store.setUnread(session, unread: !(session.unread == true)) }
+                    } label: {
+                        Label(session.unread == true ? "標為已讀" : "標為未讀",
+                              systemImage: session.unread == true ? "envelope.open" : "envelope")
+                    }
+                    Button {
+                        SessionClipboard.copy(session.id)
+                        flash("已複製對話 ID")
+                    } label: {
+                        Label("複製 ID", systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        Task {
+                            if await store.branchSession(session) {
+                                flash("已分支出新的對話")
+                            }
+                        }
+                    } label: {
+                        Label("從此處分支", systemImage: "arrow.triangle.branch")
+                    }
+                    Button {
+                        Task {
+                            if let url = await local.export(session) {
+                                shareURL = url
+                                showShare = true
+                            }
+                        }
+                    } label: {
+                        Label("匯出", systemImage: "square.and.arrow.up")
+                    }
+                    Divider()
+                    Button {
+                        Task { await store.setArchived(session, archived: !(session.archived == true)) }
+                    } label: {
+                        Label(session.archived == true ? "取消封存" : "封存", systemImage: "archivebox")
+                    }
+                    Button(role: .destructive) {
+                        deleteTarget = session
+                    } label: {
+                        Label("刪除", systemImage: "trash")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

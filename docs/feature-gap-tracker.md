@@ -10,7 +10,6 @@
 | A5 | 時間軸軌（timeline rail）跳轉 | thread/timeline-rail.tsx:67-250 | 無 | 未補 |
 | A7 | Resume exhausted 覆蓋層＋重試 | resume-exhausted-overlay.tsx:13-33 | 無 | 未補 |
 | A8 | 插件卡片（plugin card） | thread/plugin-card.tsx:13-26 | 無 | 未補 |
-| A9 | 標題列「從此處分支」 | session-actions-menu.tsx:652-660 | 無 | 未補 |
 
 ## B 聊天區（表現不同）
 
@@ -24,7 +23,6 @@
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
 | B8 | 內容被拒區塊（contentRefused） | thread/system-message.tsx:73-104 | 落成一般系統訊息 | 未補 |
 | B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
-| B10 | 標題列選單（分享／分支／重新命名） | app/chat/chat-header.tsx:100-113 | 只有三項 | 未補 |
 
 ## C 側邊欄／會話管理（阻斷級）
 
@@ -138,3 +136,13 @@ provider／model、main 不受影響。mock 同時去重（模型三個 handler 
 confirm 往返、deferred、create override）。**未移植（已知差異）**：`--once`／`--reasoning`／
 `--global` flag、MoA／secondary 的 `--session` scope、`session.info` 事件的 model 重解析。
 型別檢查 0 errors／22 warnings。
+
+**標題列工作階段動作選單（2026-12-11，A9／B10）**：聊天頁標題列的 ⋮ 選單現在包含目前對話
+的動作——桌面版 chat-header 把標題包進 session-actions-menu，手機版把相同動詞放進標題列的
+溢位選單：重新命名（alert，寫回後 loadSessions 刷新）、置頂／取消置頂、標為已讀／未讀
+（envelope 圖示方向＝寫入方向，與清單頁相同）、複製 ID、**從此處分支**（session.mutate
+branch，開啟子對話並提示）、匯出（JSON 暫存檔＋分享面板，與資訊頁相同）、封存／取消封存
+（共用語意 #98813）、刪除（確認框；destructive 語意）。桌面版選單的表面型項目（在終端機中
+開啟、新視窗、移到專案、顏色色票）在手機版沒有對應表面，未移植。寫入路徑全部沿用既有機制
+（fenced mutateSession、unread 寫入護衛、branch、deleteSession），已由 C 批次端到端覆蓋；
+本輪是純 UI 表面，型別檢查 0 errors／22 warnings。
