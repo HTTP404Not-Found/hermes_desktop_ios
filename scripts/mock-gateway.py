@@ -1933,7 +1933,7 @@ def r_skill_content(m, q, body):
         f"---\nname: {name}\ndescription: {skill.get('description') or ''}\n"
         f"category: {skill.get('category') or ''}\n---\n\n"
         f"# {name}\n\n{skill.get('description') or ''}\n\n"
-        "## 步驟\n\n1. 先讀懂目標與限制\n2. 產生具體、可驗證的結果\n3. 回報你做了什麼與沒做什麼\n"
+        "## 步驕\n\n1. 先讀懂目標與限制\n2. 產生具體、可驗證的結果\n3. 回報你做了什麼與沒做什麼\n"
     )
     return 200, {"name": name, "content": content, "path": f"/Users/you/.hermes/skills/{name}/SKILL.md"}
 
