@@ -109,6 +109,12 @@ final class HermesStore {
     var pendingImages: [PendingImage] = []
     /// Workspace files the user attached to the next message.
     var pendingFiles: [String] = []
+    /// The conversation whose resume ran out of retries, if one did.
+    ///
+    /// The desktop latches the same state in the core
+    /// ($resumeExhaustedSessionId) and puts the stranded-session wall over
+    /// the thread; the chat surface watches this to do the same.
+    private(set) var resumeExhaustedSessionID: String?
 
     // Loading
     private(set) var isLoadingSessions = false
@@ -571,6 +577,9 @@ final class HermesStore {
         if isStreaming { cancelStreaming() }
         currentSessionID = session.id
         runtimeSessionID = nil
+        // Opening any conversation leaves a previous wall behind; a failure
+        // below re-arms it for this one.
+        resumeExhaustedSessionID = nil
         // Opening a conversation clears its unread flag — the user is now
         // looking at it (the desktop's clearUnreadOnOpen). Best-effort and
         // off the critical path: a failed write is healed by the next honest
@@ -579,19 +588,48 @@ final class HermesStore {
         if session.unread == true {
             Task { await setUnread(session, unread: false) }
         }
-        do {
-            // The latest page: a long conversation opened on its oldest
-            // messages reads as the wrong conversation.
-            let response = try await client.sessionMessages(id: session.id, limit: 200, order: "latest")
-            turns = HermesTurn.transcript(from: response.messages ?? [])
-            hasOlderMessages = response.pagination?.hasMore == true
-            transcriptNextCursor = response.pagination?.nextCursor
-        } catch {
-            lastError = Self.describe(error)
-            turns = []
-            hasOlderMessages = false
-            transcriptNextCursor = nil
+        // The desktop retries a cold resume before it declares the route
+        // stranded (retryHydrationTimeoutOnce plus the armed resume's
+        // attempts); the phone makes the same tries, then raises the same
+        // wall instead of showing an empty transcript.
+        var lastFailure: Error?
+        for attempt in 1...Self.resumeAttempts {
+            // A newer open took over while this one slept.
+            guard currentSessionID == session.id else { return }
+            do {
+                // The latest page: a long conversation opened on its oldest
+                // messages reads as the wrong conversation.
+                let response = try await client.sessionMessages(id: session.id, limit: 200, order: "latest")
+                turns = HermesTurn.transcript(from: response.messages ?? [])
+                hasOlderMessages = response.pagination?.hasMore == true
+                transcriptNextCursor = response.pagination?.nextCursor
+                resumeExhaustedSessionID = nil
+                return
+            } catch {
+                lastFailure = error
+                if attempt < Self.resumeAttempts {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            }
         }
+        guard currentSessionID == session.id else { return }
+        if let lastFailure { lastError = Self.describe(lastFailure) }
+        turns = []
+        hasOlderMessages = false
+        transcriptNextCursor = nil
+        resumeExhaustedSessionID = session.id
+    }
+
+    /// How many times a cold resume is tried before the wall goes up.
+    private static let resumeAttempts = 3
+
+    /// The stranded wall's retry (the desktop's
+    /// resume-exhausted-overlay onRetryResume): the latch clears and the same
+    /// stored key is resumed again.
+    func retryResume() async {
+        guard let id = resumeExhaustedSessionID ?? currentSessionID else { return }
+        resumeExhaustedSessionID = nil
+        await openSession(SessionInfo(id: id))
     }
 
     /// Start a fresh conversation. The gateway mints the session on the first
@@ -600,6 +638,8 @@ final class HermesStore {
         guard !isStreaming else { return }
         currentSessionID = nil
         runtimeSessionID = nil
+        // A fresh draft leaves the stranded-session wall behind.
+        resumeExhaustedSessionID = nil
         turns = []
         activeToolCalls = []
         pendingReasoning = ""

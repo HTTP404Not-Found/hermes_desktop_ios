@@ -8,8 +8,7 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | A5 | 時間軸軌（timeline rail）跳轉 | thread/timeline-rail.tsx:67-250 | 無 | 未補 |
-| A7 | Resume exhausted 覆蓋層＋重試 | resume-exhausted-overlay.tsx:13-33 | 無 | 未補 |
-| A8 | 插件卡片（plugin card） | thread/plugin-card.tsx:13-26 | 無 | 未補 |
+
 
 ## B 聊天區（表現不同）
 
@@ -146,3 +145,16 @@ branch，開啟子對話並提示）、匯出（JSON 暫存檔＋分享面板，
 開啟、新視窗、移到專案、顏色色票）在手機版沒有對應表面，未移植。寫入路徑全部沿用既有機制
 （fenced mutateSession、unread 寫入護衛、branch、deleteSession），已由 C 批次端到端覆蓋；
 本輪是純 UI 表面，型別檢查 0 errors／22 warnings。
+
+**卡住的對話與插件卡片（2026-12-11，A7／A8）**：開啟對話先重試三次（間隔 300 毫秒，對齊桌面版
+宣告卡住前的重試），仍失敗就立閂 `resumeExhaustedSessionID`，聊天頁蓋上不透明覆蓋層（標題
+「無法載入這個對話」、說明「與這個對話的連線失敗，自動重試已停止。請確認閘道器正在執行，
+然後重試。」、按鈕「開始新對話」與「重試」；文案取自 i18n zh.ts 的 resumeStrandedTitle／
+resumeStrandedBody／resumeRetry／errorStartNewSession 轉繁體）。重試走 `retryResume()`（清閂後
+重開同一 stored key）、成功開場自動清閂、`startNewSession` 也清——與桌面版
+resume-exhausted-overlay.tsx 的兩條出路相同；輸入框被不透明覆蓋層蓋住（桌面版同樣把 composer
+藏在牆下）。**A8 判定為不需改碼**：`plugin_card` 是 durable 列，桌面版要桌面插件認領 directive
+才渲染成卡片，**沒有插件認領時顯示該列的文字**（plugin-card.tsx:10-12、transcript-directive.tsx:122-125）；
+手機沒有插件宿主，`transcript(from:)` 對非 tool 列一律建回合並取 resolvedText，走的正是桌面版
+自己的純文字回退。認領式 directive 渲染需桌面插件宿主，**不可移植**（已記錄）。型別檢查
+0 errors／22 warnings。

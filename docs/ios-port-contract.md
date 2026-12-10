@@ -21,6 +21,12 @@
    反應開關，預設關、外觀頁持有 — store/reactions-enabled.ts）；`Core/Networking/HermesGatewaySocket.swift`
    的 `mapEvent` 加入 `message.reaction` 事件解析（代理的即時反應，contracts/events.py:783）。兩者沒有
    extension 點：開關要隨其他偏好持久化，事件映射是 Core 內的封閉 switch。
+   **例外（2026-12-11，第六處）**：`Core/State/HermesStore.swift` 加入模型切換狀態（F4：
+   `selectedModelProvider`／`modelPickStash`／`modelPickerOpenRequest`／`modelSwitchConfirm`、
+   `switchModel`／`confirmModelSwitch`，見規則 14）與卡住對話的閂（A7：`resumeExhaustedSessionID`／
+   `retryResume`、`openSession` 的 3 次重試）。模型切換的 wire 由 store 持有、畫面只讀它；resume 的
+   重試與閂要放在看得到開場失敗的那一層（桌面版 `$resumeExhaustedSessionId` 同樣在 core），而
+   `openSession` 本來就在 store 裡——沒有 extension 點。
    兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；

@@ -104,6 +104,15 @@ struct ChatHomeView: View {
                     }
                 }
             }
+            .overlay {
+                if let stranded = store.resumeExhaustedSessionID {
+                    ResumeExhaustedView(
+                        sessionID: stranded,
+                        onRetry: { Task { await store.retryResume() } },
+                        onStartNew: { store.startNewSession() }
+                    )
+                }
+            }
             .onPreferenceChange(ComposerHeightKey.self) { height in
                 // The composer publishes its height from the safe-area inset,
                 // which is a sibling of the transcript, so the reading has to
@@ -700,6 +709,64 @@ struct ChatHomeView: View {
             clarify.load(promptID: request.id, questions: store.questions(of: request))
             showClarify = true
         }
+    }
+}
+
+// MARK: - Stranded session
+
+/// The desktop's stranded-session wall (resume-exhausted-overlay.tsx): the
+/// resume ran out of retries, so the thread is replaced by an explicit error
+/// with the two ways out. The overlay is opaque, which is what hides the
+/// composer underneath it exactly as the desktop does.
+private struct ResumeExhaustedView: View {
+    var sessionID: String
+    var onRetry: () -> Void
+    var onStartNew: () -> Void
+
+    var body: some View {
+        ZStack {
+            Palette.canvas.ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(Palette.warning)
+                Text("無法載入這個對話")
+                    .screenTitle(Typo.displaySM)
+                    .multilineTextAlignment(.center)
+                Text("與這個對話的連線失敗，自動重試已停止。請確認閘道器正在執行，然後重試。")
+                    .font(Typo.callout)
+                    .foregroundStyle(Palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 8) {
+                    wallButton("開始新對話", action: onStartNew)
+                    wallButton("重試", action: onRetry)
+                }
+                .padding(.top, 6)
+            }
+            .padding(28)
+            .frame(maxWidth: 340)
+        }
+        .accessibilityIdentifier("resume-exhausted-\(sessionID)")
+    }
+
+    private func wallButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(Typo.ui.weight(.medium))
+                .foregroundStyle(Palette.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background {
+                    RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                        .fill(Palette.elevated)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                        .strokeBorder(Palette.separator, lineWidth: Metrics.hairline)
+                }
+        }
+        .buttonStyle(.plain)
     }
 }
 
