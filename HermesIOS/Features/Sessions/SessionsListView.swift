@@ -197,10 +197,14 @@ struct SessionsListView: View {
             }
             .tint(accent)
 
+            // The desktop's shared archive verb restores the row when it
+            // already is archived (session-actions-menu.tsx #98813); the
+            // archived scope is where the phone meets those rows.
             Button {
-                Task { await store.setArchived(item.session, archived: true) }
+                Task { await store.setArchived(item.session, archived: store.sessionScope != .archived) }
             } label: {
-                Label("封存", systemImage: "archivebox")
+                Label(store.sessionScope == .archived ? "取消封存" : "封存",
+                      systemImage: store.sessionScope == .archived ? "arrow.up.bin" : "archivebox")
             }
             .tint(Palette.warning)
         }
@@ -212,6 +216,26 @@ struct SessionsListView: View {
                 Label("重新命名", systemImage: "pencil")
             }
 
+            // One read-state item, like the desktop's: the label and the
+            // envelope say which way the write goes (closed = unread).
+            Button {
+                Task { await store.setUnread(item.session, unread: !item.isUnread) }
+            } label: {
+                Label(item.isUnread ? "標為已讀" : "標為未讀",
+                      systemImage: item.isUnread ? "envelope.open" : "envelope")
+            }
+
+            Button {
+                Task {
+                    if await store.branchSession(item.session) {
+                        router.selectedTab = .chat
+                        flash("已分支出新的對話")
+                    }
+                }
+            } label: {
+                Label("從此處分支", systemImage: "arrow.triangle.branch")
+            }
+
             Button {
                 Task { await store.setPinned(item.session, pinned: !item.isPinned) }
             } label: {
@@ -219,9 +243,10 @@ struct SessionsListView: View {
             }
 
             Button {
-                Task { await store.setArchived(item.session, archived: true) }
+                Task { await store.setArchived(item.session, archived: store.sessionScope != .archived) }
             } label: {
-                Label("封存", systemImage: "archivebox")
+                Label(store.sessionScope == .archived ? "取消封存" : "封存",
+                      systemImage: store.sessionScope == .archived ? "arrow.up.bin" : "archivebox")
             }
 
             Button {
@@ -334,6 +359,12 @@ struct SessionsListView: View {
                 } label: {
                     Label("重新整理", systemImage: "arrow.clockwise")
                 }
+                Button {
+                    Task { await store.markAllRead(displayedItems.map(\.session)) }
+                } label: {
+                    Label("全部標為已讀", systemImage: "checkmark.circle")
+                }
+                .disabled(!displayedItems.contains { $0.isUnread })
                 Menu {
                     ForEach(SessionOrdering.allCases) { option in
                         Button {

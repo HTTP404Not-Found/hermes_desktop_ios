@@ -655,6 +655,20 @@ actor HermesGatewaySocket {
                 finalText: (text?.isEmpty == false) ? text : (explanation.isEmpty ? nil : explanation)
             )
 
+        case "message.reaction":
+            // The agent reacted to a message (tools/react_to_message_tool.py);
+            // the event carries the row's full reaction list.
+            guard let rowID = payload["row_id"] as? Int else { return nil }
+            let parsed: [HermesReaction] = ((payload["reactions"] as? [[String: Any]]) ?? []).compactMap { item in
+                guard let emoji = item["emoji"] as? String, !emoji.isEmpty else { return nil }
+                return HermesReaction(
+                    emoji: emoji,
+                    author: item["author"] as? String ?? "agent",
+                    at: item["at"] as? Double
+                )
+            }
+            return .reaction(rowID: rowID, reactions: parsed, role: payload["role"] as? String ?? "")
+
         case "error":
             return .error(payload["message"] as? String ?? "未知錯誤")
 

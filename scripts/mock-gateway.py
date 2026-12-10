@@ -1695,9 +1695,21 @@ def r_session_messages(m, q, body):
         page = messages[-limit:] if limit else []
     else:
         page = messages[:limit]
+    # Reactions live apart from the rows (REACTIONS); the gateway serves
+    # them inside each row's display metadata, so merge them in here the
+    # same way and a reload shows them.
+    served = []
+    for msg in page:
+        rx = reactions_for(sid, msg.get("id"))
+        if rx:
+            msg = dict(msg)
+            meta = dict(msg.get("display_metadata") or {})
+            meta["reactions"] = rx
+            msg["display_metadata"] = meta
+        served.append(msg)
     return 200, {
         "session_id": sid,
-        "messages": page,
+        "messages": served,
         "profile": "default",
         "pagination": {"limit": limit, "offset": 0, "order": (q.get("order") or ["oldest"])[0], "returned": len(page)},
     }
@@ -2760,6 +2772,21 @@ def session_fence(sid):
     return SESSION_FENCES[sid]
 
 
+#: The reactions each stored session's rows carry: (stored_id, row_id) ->
+#: {author: {"emoji", "at"}}. One reaction per author, iOS-Tapback style
+#: (persistence/conversation/messages.py set_reaction).
+REACTIONS: dict = {}
+
+
+def reactions_for(sid, row_id):
+    """A row's stored reactions, in the shape the gateway serves them."""
+    if row_id is None:
+        return []
+    with LOCK:
+        store = REACTIONS.get((sid, row_id)) or {}
+        return [{"emoji": v["emoji"], "author": a, "at": v["at"]} for a, v in store.items()]
+
+
 #: The params each contract-checked method accepts; anything else is refused.
 CONTRACT_PARAMS = {
     "client.capabilities": {"server_requests", "desktop_local", "client"},
@@ -2785,6 +2812,8 @@ CONTRACT_PARAMS = {
     # The fenced session write the slash commands go through: one identity, the
     # revision and generation it must find, and the operation's payload.
     "session.mutate": {"session_id", "request_id", "expected_revision", "operation", "payload", "expected_generation"},
+    # The tapback write: one author's emoji on a row, or a clear.
+    "message.react": {"session_id", "row_id", "newest_role", "emoji", "author"},
     "session.interrupt": {"session_id", "expected_hosted_task_id", "resume"},
     "approval.respond": {"session_id", "choice", "all", "request_id", "reason"},
     "clarify.respond": {"session_id", "execution_generation", "prompt_id", "answer"},
@@ -3256,11 +3285,69 @@ class SocketSession:
                         receipt["rewound_count"] = 1
                         receipt["target_message"] = {"id": payload.get("target_message_id"), "content": ""}
                     elif operation == "branch":
-                        receipt["branched_session_id"] = "branched-" + uuid.uuid4().hex[:6]
-                        receipt["copied_messages"] = 0
+                        child = "branched-" + uuid.uuid4().hex[:6]
+                        receipt["branched_session_id"] = child
+                        # The real gateway copies the parent's transcript into
+                        # the child (gateway/session_mutations.py), so the child
+                        # exists and opens; materialize it here the same way.
+                        with LOCK:
+                            parent = find_session(stored)
+                            parent_rows = STATE["messages"].get(stored, []) or []
+                            if parent:
+                                child_row = dict(parent)
+                                child_row["id"] = child
+                                child_row["title"] = (parent.get("title") or "未命名對話") + "（分支）"
+                                child_row["parent_session_id"] = stored
+                                child_row["message_count"] = len(parent_rows)
+                                child_row["archived"] = False
+                                child_row["pinned"] = False
+                                STATE["sessions"].append(child_row)
+                            STATE["messages"][child] = [dict(r) for r in parent_rows]
+                            receipt["copied_messages"] = len(parent_rows)
                     elif operation == "rename":
                         receipt["title"] = payload.get("title")
                     self.result(request_id, receipt)
+        elif method == "message.react":
+            # Set/clear one author's emoji reaction (tapback): one reaction
+            # per author, the same emoji again retracts, null clears
+            # (tui_gateway/methods_session.py:1216).
+            sid = params.get("session_id") or ""
+            with LOCK:
+                stored = LIVE.get(sid, sid)
+            row_id = params.get("row_id")
+            newest_role = params.get("newest_role")
+            emoji = params.get("emoji")
+            author = params.get("author") or "user"
+            if row_id is None and newest_role not in ("user", "assistant"):
+                self.error(request_id, 4023, "row_id or newest_role required")
+            elif emoji is not None and not str(emoji).strip():
+                self.error(request_id, 4024, "emoji must be a non-empty string or null")
+            elif author not in ("user", "agent"):
+                self.error(request_id, 4025, "author must be 'user' or 'agent'")
+            else:
+                if row_id is None:
+                    # A not-yet-persisted message names its role; the newest
+                    # live row of that role is the target.
+                    rows = STATE["messages"].get(stored, [])
+                    matches = [r for r in rows if r.get("role") == newest_role and r.get("id") is not None]
+                    row_id = int(matches[-1]["id"]) if matches else None
+                if row_id is None:
+                    self.error(request_id, 4040, "no message to react to yet")
+                else:
+                    row_id = int(row_id)
+                    emoji = str(emoji).strip() if emoji else None
+                    with LOCK:
+                        store = REACTIONS.setdefault((stored, row_id), {})
+                        existing = store.get(author)
+                        if emoji is None:
+                            store.pop(author, None)
+                        elif existing and existing.get("emoji") == emoji:
+                            # Re-tap retracts.
+                            store.pop(author, None)
+                        else:
+                            store[author] = {"emoji": emoji, "at": time.time()}
+                        reactions = [{"emoji": v["emoji"], "author": a, "at": v["at"]} for a, v in store.items()]
+                    self.result(request_id, {"row_id": row_id, "reactions": reactions})
         elif method == "subagent.tail":
             # The run's own transcript, the way the gateway answers it.
             self.result(request_id, {

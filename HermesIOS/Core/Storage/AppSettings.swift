@@ -51,6 +51,12 @@ final class AppSettings {
     var streamToolOutput: Bool {
         didSet { UserDefaults.standard.set(streamToolOutput, forKey: Keys.streamToolOutput) }
     }
+    /// Desktop's opt-in reaction picker (apps/desktop/src/store/reactions-enabled.ts):
+    /// off by default, the appearance screen owns it. Persisted reactions
+    /// still render when it is off.
+    var reactionsEnabled: Bool {
+        didSet { UserDefaults.standard.set(reactionsEnabled, forKey: Keys.reactions) }
+    }
     var keepAwakeWhileStreaming: Bool {
         didSet { UserDefaults.standard.set(keepAwakeWhileStreaming, forKey: Keys.keepAwake) }
     }
@@ -91,6 +97,7 @@ final class AppSettings {
         static let voiceMode = "hermes.voiceMode"
         static let autoSpeak = "hermes.autoSpeak"
         static let streamToolOutput = "hermes.streamToolOutput"
+        static let reactions = "hermes.reactions"
         static let keepAwake = "hermes.keepAwake"
         static let textSize = "hermes.textSize"
     }
@@ -118,6 +125,7 @@ final class AppSettings {
         voiceModeEnabled = d.object(forKey: Keys.voiceMode) as? Bool ?? true
         autoSpeakReplies = d.object(forKey: Keys.autoSpeak) as? Bool ?? false
         streamToolOutput = d.object(forKey: Keys.streamToolOutput) as? Bool ?? true
+        reactionsEnabled = d.object(forKey: Keys.reactions) as? Bool ?? false
         keepAwakeWhileStreaming = d.object(forKey: Keys.keepAwake) as? Bool ?? true
         textSize = TextSize(rawValue: d.string(forKey: Keys.textSize) ?? "medium") ?? .medium
     }

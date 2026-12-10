@@ -1,0 +1,113 @@
+# 桌面版 1:1 對齊 — 缺口追蹤
+
+來源：兩個 explore 代理交叉比對 .reference/hermes-agent/apps/desktop/src 與 HermesIOS/（2026-12-10）。
+本檔是「還沒補」的清單；補完一項就把該項搬到「已補」並註明驗證方式。
+
+## A 聊天區（阻斷級）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| A5 | 時間軸軌（timeline rail）跳轉 | thread/timeline-rail.tsx:67-250 | 無 | 未補 |
+| A6 | 「顯示更早」分頁 | thread/list.tsx:1746-1751 | 只抓單頁 200 筆 | 未補 |
+| A7 | Resume exhausted 覆蓋層＋重試 | resume-exhausted-overlay.tsx:13-33 | 無 | 未補 |
+| A8 | 插件卡片（plugin card） | thread/plugin-card.tsx:13-26 | 無 | 未補 |
+| A9 | 標題列「從此處分支」 | session-actions-menu.tsx:652-660 | 無 | 未補 |
+
+## B 聊天區（表現不同）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| B2 | 推理全域顯示開關＋耗時 | message-parts.tsx:381-481 | 有折疊、無全域開關 | 未補 |
+| B3 | 工具列語意標題／subtitle／四態 | tool/fallback-model/index.ts:151,706 | 只有原始工具名 | 未補 |
+| B4 | 工具執行分組（run grouping） | tool/fallback.tsx:1099-1177 | 逐一渲染 | 未補 |
+| B5 | 工具列複製＋dismiss | tool/fallback.tsx:40,57 | 無 | 未補 |
+| B6 | Sticky prompt clip | user-message.tsx:705-712 | 無 | 未補 |
+| B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
+| B8 | 內容被拒區塊（contentRefused） | thread/system-message.tsx:73-104 | 落成一般系統訊息 | 未補 |
+| B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
+| B10 | 標題列選單（分享／分支／重新命名） | app/chat/chat-header.tsx:100-113 | 只有三項 | 未補 |
+
+## C 側邊欄／會話管理（阻斷級）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| C3 | 移到專案 | session-actions-menu.tsx:802-820 | 無 | 未補 |
+| C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 無 | 未補 |
+| C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
+| C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
+| C9 | 背景完成未讀點（turn 在其他對話完成時點亮該列的暫態標記） | store/session.ts $unreadFinishedSessionIds、session-states.ts 的 busy→idle 邊 | 無 | 未補 |
+
+## D 設定分頁（阻斷級）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| D1 | 設定 Chat 分頁（personality／時區／推理顯示／圖片輸入模式） | settings/constants.ts:726-731 | 全無 | 未補 |
+| D2 | 設定 Workspace 分頁（terminal.cwd、repo scan、code execution、shell、env、file_read_max_chars） | settings/constants.ts:738-752 | 全無 | 未補 |
+| D3 | 設定 Safety 分頁（approvals、allowlist、redact、private urls、checkpoints） | settings/constants.ts:753-766 | 全無 | 未補 |
+| D4 | 設定 Browser 分頁（use_real_profile、allow_private_urls、auto_local） | settings/constants.ts:767-772 | 全無 | 未補 |
+| D5 | 通知設定（Alerts／Sounds） | settings/other-subpages.tsx:23-26 | 無 | 未補 |
+| D6 | 設定 Sessions「預設工作目錄」 | settings/other-subpages.tsx:27-30 | 無 | 未補 |
+
+## E 側邊欄（表現不同）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| E1 | 篩選／檢視選單整體 | filter-menu.tsx:256-452 | 兩條 chip 條 | 未補 |
+| E2 | 分組模式（日期／設定檔／專案／狀態） | filter-menu.tsx:120-125 | 只有日期 | 未補 |
+| E3 | 列顯示欄位可勾選 | filter-menu.tsx:138-145 | 固定 | 未補 |
+| E4 | 狀態篩選桶（needs-input／working／unread／draft／idle） | filter-menu.tsx:155-161 | 缺 3 桶 | 未補 |
+| E5 | PR 篩選 | filter-menu.tsx:147-153,357-369 | 只有標記 | 未補 |
+| E6 | 手動排序／置頂區拖曳 | filter-menu.tsx:135, sidebar/index.tsx:1676 | 無 | 未補 |
+| E7 | 置頂區獨立結構 | sidebar/index.tsx:1660-1679 | 只是篩選 chip | 未補 |
+| E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 無 | 未補 |
+| E9 | 繼續上次會話（resume last session） | settings/appearance-settings.tsx:143-146 | 無 | 未補 |
+| E10 | 匯出會話在列表長按 | session-actions-menu.tsx:660-664 | 只在資訊頁 | 未補 |
+| E11 | 切換目前設定檔 | sidebar/profile-switcher.tsx | 只有清單範圍 | 未補 |
+
+## F slash 指令未移植項
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| F1 | `/steer` 引導執行中的回合 | slash-session-commands.ts:356-397、session.steer RPC | 未移植，送出後當提示詞 | 未補 |
+| F2 | `/queue` 排入下一回合 | slash-session-commands.ts:399-414、composer-queue | 未移植 | 未補 |
+| F3 | `/usage` 用量報告 | gateway_chat_commands.py:153-172（slash.exec + last-turn receipt） | 未移植 | 未補 |
+| F4 | 裸 `/model` 開模型選擇器 | slash-session-commands.ts（桌面開 picker） | 只給用法提示 | 未補 |
+
+## 已補（不要重做）
+
+七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
+slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
+訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點。
+
+**訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
+＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
+按本機 id 定址；有 durable 列號時走圍欄 rewind（target_message_id＝使用者列）＋重送，串流中先
+`interruptTurn()`（桌面版 interrupt-first，use-prompt-actions/index.ts:784）；無列號的失敗回合走純重送
+（取代失敗氣泡，桌面版 planEdit／planReload 的 isFailedTurn 路徑）。deep-cut 確認沿用桌面版文案
+（i18n zh.ts）；`rebindDurableRowIDs` 在結算後比對轉錄內容學列號。型別檢查 0 errors／22 warnings。
+**已知差異**：帶附件的回合送出時 prompt 會附加 ref_text，內容比對學不到列號 → 該回合編輯走純重送
+（可能產生重複回合）、分支不可用；桌面版靠 submit 收據的 survivor map 避開，手機版未解析收據。
+實機長按互動與閘道器端到端待 `scripts/verify-ui.sh`。
+
+**訊息反應（2026-12-10，A4）**：`HermesReaction`／`HermesTurn.reactions`（自 `display_metadata.reactions` 解析）
+＋`HermesStore.reactToMessage`（`message.react` RPC：row_id 或 newest_role、tapback 語意）＋`message.reaction`
+事件即時上色＋`ReactionBadges`／`ReactionPickerSheet`（QUICK_REACTIONS 六枚）＋外觀頁開關
+（`AppSettings.reactionsEnabled`，預設關，只擋選擇器入口）。mock `message.react`＋轉錄合併已端到端實測
+（/tmp/test_react_mock.py 13/13）。**待補（桌面版實際操作，非最終差異）**：「+」之後的完整 emoji 庫選擇器（需自帶 emoji 資料；
+快捷列已覆蓋常用項）與雙擊加 ❤️ 手勢（use-message-reactions.ts isTapbackDoubleClick）。
+型別檢查 0 errors／22 warnings。
+
+**會話清單操作（2026-12-10，C1／C2／C7／C8）**：對話清單的長按選單與左滑現在提供
+「標為已讀／未讀」（PATCH `unread` 帶圍欄身分，與桌面版 session-unread-remote.ts 同一金鑰）、
+「從此處分支」（對任意 stored key 做 session.resume 取圍欄 → session.mutate `branch` → 開啟子
+對話）、「取消封存」（已封存範圍裡封存動作轉為還原，#98813 共用語意），工具列「全部標為已讀」
+清掉清單內所有未讀；開啟對話時自動標為已讀（clearUnreadOnOpen 語意）；unread 寫入帶 10 秒
+write guard（比照桌面版 UNREAD_WRITE_GUARD_MS，`applyUnreadGuard` 讓剛寫入的值壓過進行中
+列表頁的舊值）。mock 端到端實測 14/14
+（/tmp/test_session_ops_mock.py：unread 圍欄 PATCH×3＋409 拒絕、branch 子對話具現化與開啟；
+mock 的 branch 現在會複製父轉錄並建立子列，與真閘道器一致）。**待對齊（非最終差異）**：桌面版
+「全部標為已讀」清的是繪圖器本機的背景完成未讀點（$unreadFinishedSessionIds，即 C9——手機版
+**尚未移植**的機制）；手機版目前清閘道器水位標記，因為那是手機上看得到的唯一未讀來源。C9 移植
+後，「全部標為已讀」應比照桌面版改清本機標記（水位的逐列切換與開啟自動清除則維持現狀，
+與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版未建模）。
+**待補**：C3 移到專案、C4–C6 專案／工作區分組與拖曳、C9 背景完成未讀點。

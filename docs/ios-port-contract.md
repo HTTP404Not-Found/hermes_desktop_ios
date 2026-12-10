@@ -12,6 +12,15 @@
    需要新能力時，在**自己擁有的資料夾**內用 `extension` 擴充。
    **例外（2026-12-07，兩處）**：`Core/Networking/HermesClient.swift` 的 `mutateSession`／`deleteSession`
    改成先讀 mutation snapshot、帶著身分寫入；`Core/State/HermesStore.swift` 的對話清單加上範圍與排序。
+   **例外（2026-12-10，第三處）**：`Core/Models/HermesChat.swift` 的 `HermesTurn` 加上 `rowID`（閘道器的
+   durable `messages.id`，整數）。訊息層的編輯重送與從訊息分支要按這個數字定位（`truncate_before_row_id`、
+   `through_message_id`），用本機 UUID 會截錯列；不改的話訊息層操作會靜默失敗。
+   **例外（2026-12-10，第四處）**：`Core/State/HermesStore.swift` 加入訊息層操作（`editTurn`／`regenerateTurn`／
+   `branchFromTurn`）、durable rowID 重綁（`rebindDurableRowIDs`）與 slash 本地分派（見規則 9、10）。
+   **例外（2026-12-10，第五處）**：`Core/Storage/AppSettings.swift` 加入 `reactionsEnabled`（桌面版的訊息
+   反應開關，預設關、外觀頁持有 — store/reactions-enabled.ts）；`Core/Networking/HermesGatewaySocket.swift`
+   的 `mapEvent` 加入 `message.reaction` 事件解析（代理的即時反應，contracts/events.py:783）。兩者沒有
+   extension 點：開關要隨其他偏好持久化，事件映射是 Core 內的封閉 switch。
    兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；
@@ -24,6 +33,33 @@
    底部 Tab、導覽列右上的 `+`、左滑動作、長按選單、sheet 取代桌面彈出視窗。
 8. 每個 `View` 都要能在 iPhone 與 iPad 上正常運作（`NavigationStack` + `.navigationTitle`）。
 9. **session 的兩種 id 與 slash 寫入的圍欄**（2026-12-07）。閘道器對同一個對話有兩個 id：stored key（HermesStore.currentSessionID；REST 端點與 session.resume 的位址）與 runtime id（runtimeSessionID；每個 session-scoped RPC 的位址），兩者永不相同、帶錯回 4001。所以 REST 讀取與 session.resume 用 stored key，session-scoped 寫入（session.mutate）用 runtime id；runtime id 要從 session.resume 的回應取，因為剛開啟、還沒跑過一輪的對話 runtimeSessionID 仍是 nil。session.mutate 是帶身分的圍欄寫入：rename 是唯一免 expected_generation 的操作（閘道器 _METADATA），其餘（rewind／branch／compress／model）一律要，缺 request_id＋expected_revision 回 409。輸入框的 slash 指令（/stop /new /title /undo /retry /compress /branch /model /help）由 HermesStore.runSlash 本地分派，對齊閘道器 gateway_chat_commands.py 的 VIEW_ROUTES；其餘指令（技能、目標、/steer /queue /usage）不在表內，送出後由閘道器或模型處理。
+10. **訊息層操作的定位與 durable rowID**（2026-12-10）。編輯重送、重生成與從訊息分支都走圍欄 `session.mutate`：
+    編輯與重生成是 `rewind`（payload `target_message_id`）＋普通 `prompt.submit` 重送，對應桌面版
+    `splitRewindSubmit`（canonical-protocol.ts）；從訊息分支是 `branch`（payload `through_message_id`），
+    子對話代號從收據的 `branched_session_id` 取。rewind 目標必須是**使用者列**：閘道器 `_user_turns`
+    （gateway_chat_commands.py）只認有 `row_id` 的活使用者列，所以點到助理列時映射到緊鄰的前一則使用者列
+    （`userTurnAimingAt`），該列沒有 durable id 就拒絕、不往更舊的列找（桌面版 planReload 也不猜切割）。
+    切割會封存後面的使用者回合（deep cut）時先顯示確認框，文案沿用桌面版（i18n zh.ts 的
+    restoreTitle／restoreBody／restoreConfirm）。樂觀回合只有本機 UUID，回合結算後由 `rebindDurableRowIDs`
+    比對轉錄內容學回閘道器給的列號（對應桌面版 resolveDurableRowId／applySurvivorRowIds）；比對不到就留 nil，
+    選單入口自然關閉，不會對猜到的列下刀。
+11. **訊息反應（iMessage 風格 tapback）**（2026-12-10）。長按選單的「加入回應」開快捷選擇器（桌面版
+    QUICK_REACTIONS 六枚：❤️👍👎😂‼️❓；完整 emoji 庫需自帶資料，未移植 — 已知差異）。寫入是 session-scoped
+    RPC `message.react`（runtime id；參數 `row_id` 或 `newest_role`、`emoji`（null 清除）、`author`="user"），
+    tapback 語意由閘道器決定：每作者一枚、同表情再點收回、不同表情替換。樂觀回合用 `newest_role`（閘道器
+    解析該角色最新列）。開關在外觀設定（預設關，`AppSettings.reactionsEnabled`）；開關只擋選擇器入口，
+    已存反應永遠顯示（store/reactions-enabled.ts 明說關閉只擋 UI）。代理的反應經 `message.reaction` 事件
+    （row_id＋完整清單）即時上色；`HermesTurn.reactions` 從列的 `display_metadata.reactions` 解析。
+12. **會話清單操作的寫入鍵**（2026-12-10）。已讀狀態是 `PATCH /api/sessions/{id}` 的 `unread`
+    鍵（閘道器 sessions.set_read 的水位標記；桌面版 session-unread-remote.ts 同一金鑰），與
+    改名／釘選／封存／刪除走同一條帶身分的 mutateSession。分支任意對話：對目標的 stored key
+    做 session.resume 取圍欄與 runtime id，再 session.mutate `branch`（空 payload），子對話
+    代號從收據的 branched_session_id 取。封存動作是共用語意：該列已封存時同一個動作轉為
+    還原（桌面版 session-actions-menu.tsx #98813）；手機版以清單範圍（已封存）判斷。開啟
+    對話自動標為已讀（best-effort，桌面版清整個會話家族、手機版清該列）。unread 寫入帶
+    10 秒 write guard（桌面版 session-unread-remote.ts UNREAD_WRITE_GUARD_MS）：進行中的
+    列表頁在 PATCH 之後落地時，guard 讓剛寫入的值壓過舊頁（`applyUnreadGuard`），寫入
+    失敗則撤掉 guard。
 
 ---
 

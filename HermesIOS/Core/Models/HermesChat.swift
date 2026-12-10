@@ -182,10 +182,26 @@ struct HermesToolResult: Codable, Hashable, Sendable {
 
 // MARK: - Turn
 
+/// One emoji reaction on a message. One per author, iOS-Tapback style:
+/// the same emoji again retracts, null clears
+/// (persistence/conversation/messages.py set_reaction). The desktop's
+/// MessageReaction, apps/desktop/src/types/hermes.ts:750.
+struct HermesReaction: Codable, Hashable, Sendable {
+    var emoji: String
+    /// "user" or "agent" — whose reaction it is.
+    var author: String
+    /// Epoch seconds, as the store keeps them.
+    var at: Double?
+}
+
 /// One rendered turn in the transcript. Built from `SessionMessage` and
 /// mutated live while a turn streams.
 struct HermesTurn: Identifiable, Hashable {
     var id: String
+    /// The durable row id the gateway gave this turn (messages.id), when it
+    /// has one. The edits and branches a message offers address the gateway
+    /// by this number, never by the local id.
+    var rowID: Int?
     var role: HermesRole
     var text: String = ""
     var reasoning: String = ""
@@ -207,8 +223,12 @@ struct HermesTurn: Identifiable, Hashable {
         self.role = role
     }
 
+    var reactions: [HermesReaction] = []
+
     init(message: SessionMessage) {
         id = message.id ?? message.rowID ?? UUID().uuidString
+        rowID = message.id.flatMap { Int($0) } ?? message.rowID.flatMap { Int($0) }
+        reactions = Self.reactions(of: message)
         role = message.resolvedRole
         text = message.resolvedText
         reasoning = message.resolvedReasoning
@@ -235,6 +255,22 @@ struct HermesTurn: Identifiable, Hashable {
             )
         }
         toolCalls = calls
+    }
+
+    /// The reactions stored on a row. The gateway keeps them in the row's
+    /// display metadata as a list of {emoji, author, at}
+    /// (persistence/conversation/messages.py:1036); an absent key means none.
+    static func reactions(of message: SessionMessage) -> [HermesReaction] {
+        guard let raw = message.displayMetadata?["reactions"]?.array else { return [] }
+        return raw.compactMap { item in
+            guard let fields = item.object,
+                  let emoji = fields["emoji"]?.string, !emoji.isEmpty else { return nil }
+            return HermesReaction(
+                emoji: emoji,
+                author: fields["author"]?.string ?? "user",
+                at: fields["at"]?.number
+            )
+        }
     }
 }
 
@@ -334,6 +370,10 @@ enum HermesStreamEvent: Sendable {
     case todosUpdated
     case sessionInfo(generation: Int?)
     case error(String)
+    /// The agent reacted to a message (the gateway's message.reaction
+    /// event, tui_gateway/contracts/events.py:783): the reacted row's
+    /// full reaction list, painted live the way the desktop does.
+    case reaction(rowID: Int, reactions: [HermesReaction], role: String)
     /// The turn ended. `finalText` is what the gateway delivered in the
     /// completion itself — a gateway that does not stream puts the reply
     /// there, and dropping it left an empty bubble.

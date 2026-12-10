@@ -62,6 +62,18 @@
 
 15. **輸入框的 slash 指令只是填字，送出後當普通提示詞** — 桌面版把 /stop、/undo、/compress、/branch、/title 等指令在客戶端直接分派（apps/desktop 的 slash-session-commands.ts 與閘道器 gateway_chat_commands.py 的 VIEW_ROUTES），iPhone 版卻只把它們填進輸入框，送出後整串 /undo 就變成喂給模型的文字。現在 HermesStore 的 send 在忙碌守衛之前攔下這些指令、本地執行：/stop 中斷執行中的回合（串流中也送得到——輸入框在串流時仍可經鍵盤送出鍵送出）、/new 開新對話、/title 名稱 改名、/undo [N] 與 /retry 回退到第 N 個使用者回合（/retry 回退成功後把該回合文字重送）、/compress [--preview] [here N] 壓縮脈絡、/branch 分支、/model 名稱 切換模型、/help 顯示說明。每一筆都是帶身分的 session.mutate 圍欄寫入：先 session.resume 取版本與執行期 id 再寫入，rename 免執行期圍欄、其餘要；被拒（版本衝突、缺身分）時顯示原因、不重送。技能、目標、/steer、/queue、/usage 與裸 /model 選擇器不在本地表，送出後仍由閘道器或模型處理——桌面版有、這版未移植的就是這些。
 
+## 這次補齊：訊息層操作現在會真的執行
+
+16. **長按訊息現在有「編輯／重生成／從此處分支／複製」** — 桌面版的使用者訊息可以編輯重送、助理回覆可以重生成，兩者都能從該訊息分支（user-message.tsx 與 assistant-message.tsx 的動作列），iPhone 版完全沒有入口。現在長按訊息會跳出選單：使用者訊息給「編輯、複製、從此處分支」，助理回覆給「重生成、複製、從此處分支」。編輯開出內含原文的編輯器，送出時先做帶圍欄的 rewind（target_message_id＝被編輯列的列號）、成功後才重送新文字；rewind 被拒時顯示原因且不重送，不會多出一個重複的回合。重生成同理，但目标是產生該回覆的**使用者列**——閘道器的 rewind 只認活的使用者列，所以點助理訊息會自動映射到它前面那則使用者訊息；該列還沒存到閘道器時提示「還沒有存到閘道器上」，而不是誤切更舊的回合。從訊息分支用 through_message_id 複製到該列為止的歷史，從收據拿到新對話代號後直接開啟。切割會封存後面的使用者回合（deep cut）時，先跳出與桌面版「恢復到此檢查點？」相同文案的確認框（i18n zh.ts）。另外回合結算後會比對轉錄內容、學回閘道器給的列號（對應桌面版 resolveDurableRowId／applySurvivorRowIds），最新的一輪不必重載對話也能編輯與重生成。串流中編輯或重試會先中斷執行中的回合再重送（桌面版 interrupt-first，use-prompt-actions/index.ts:784）；送出失敗、閘道器沒編號的回合則直接取代重送，不會誤切更舊的回合。
+
+## 這次補齊：訊息反應
+
+17. **訊息反應（iMessage 風格 tapback）** — 桌面版可以用表情回應訊息（使用者與代理互貼），iPhone 版沒有入口。現在：外觀設定多了「訊息回應」開關（預設關，與桌面版相同）；開啟後長按訊息的「加入回應」開快捷選擇器（桌面版最先給的六枚：❤️👍👎😂‼️❓），再點一次同一個表情即收回，訊息下方的反應徽章永遠顯示（開關只擋選擇器入口，已存反應不消失，與桌面版一致）。寫入是 session-scoped 的 `message.react` RPC：有列號的列直接用列號，還沒存到閘道器的樂觀回合改報角色、由閘道器解析該角色最新列；回應帶回該列的完整清單，畫面直接取代，不與閘道器漂移。代理的即時反應經 `message.reaction` 事件上色。桌面版「+」之後的完整 emoji 庫需要自帶 emoji 資料，未移植——手機保留快捷列（已知差異）。
+
+## 這次補齊：會話清單操作
+
+18. **對話清單的會話操作補齊了** — 桌面版側邊欄的會話選單有「標為已讀／未讀」「從此處分支」「取消封存」「全部標為已讀」，iPhone 版的對話清單只有改名、置頂、封存、複製 ID 與刪除。現在長按（或左滑）任何對話：可以切換它的已讀狀態（寫回閘道器的讀取水位標記，重啟後仍正確、所有畫面看到同一顆未讀點），可以從那場對話分支出一場新對話並直接開啟（對任意對話都能分支，不限目前開著的），在「已封存」範圍裡封存動作會變成「取消封存」把對話還原（與桌面版同一個共用語意）。工具列的「⋮」選單多了「全部標為已讀」。另外打開任何對話時會自動把它的未讀旗標清掉（桌面版 clearUnreadOnOpen 的語意；桌面版清整個會話家族，手機版清該列）。
+
 ## 這次修掉：實機回報的四個問題
 
 實機回報的四個問題都出在對話畫面上：附加內容的選單按了沒有反應、工具結果被印成原始 JSON、回答交付的檔案沒有辦法取得，以及少了一個新增對話與切換舊對話的入口。
@@ -121,7 +133,7 @@
 
 ## 環境（打包前必讀）
 
-本機的 Xcode 工具鏈目前無法使用，**這一版尚未建置、尚未跑 UI 測試、尚未打包上傳**：
+Xcode 工具鏈版本本身可回報（2026-12-10 實測 `xcodebuild -version` 正常，Xcode 27.2），但**建置在 agent 執行環境裡被權限擋住**——**這一版程式碼已提交推送上 GitHub；IPA 尚未在 agent 環境建成、UI 測試尚未跑**：
 
 - `xcodebuild` 被 macOS 的 TCC 限制擋住，連寫入 `~/Library/Developer/Xcode/DerivedData/` 都會被拒（該路徑手動寫入正常，但 Xcode 自己的行程被拒）。
 - iOS 模擬器 runtime 不存在（`~/Library/Developer/CoreSimulator/Profiles/Runtimes/` 已空），`CoreSimulator` 的 launchd job 未註冊。
@@ -134,6 +146,8 @@
 - 訊號同樣受限：shell 樹外的行程 kill 不掉。本機因此還留著兩個只有 loopback 的 dashboard（port 8898、8899）在跑，重開機才會消失；要立刻關就在自己的 Terminal 執行 `kill 15623 16635`。
 - 這些限制**可能來自 agent 工作階段的執行環境而非機器本身**。2026-12-10 再確認：手工 swiftc 建置也被同一層擋下（`swift-plugin-server` 被拒套用巢狀 sandbox，`@State`／`@Observable` 巨集無法展開），其他 MCP 執行環境（node_repl）亦不可用。若在你自己的 Terminal 裡 `mv ~/.hermes/...` 與 `xcodebuild` 都正常，代表機器沒壞、只有 agent 環境受限。
 - 但**模擬器 runtime 缺失是機器等級的**（`~/Library/Developer/CoreSimulator/Profiles/Runtimes/` 不存在；讀取不受 sandbox 影響），使用者的 Terminal 同樣沒有。打包因此有兩條路：
+
+2026-12-10 在 agent 環境實跑路徑一：`build-ipa.sh` 失敗——`xcodebuild` 寫結果 bundles 與移除舊建置目錄時回 `Operation not permitted`（`/var/folders` 的 SIP 凍結與巢狀 sandbox 同一層，與 12-09 複驗相同）。**路徑一與路徑二都要在自己的 Terminal 執行**；agent 環境能做的驗證是型別檢查與 mock 端對端測試（2026-12-10 的訊息層操作、會話清單操作、訊息反應都是這樣驗證的：13/13 與 14/14）。
 
 **路徑一：只打包（不跑 UI 測試）**——不必重開機，在自己的 Terminal 執行：
 

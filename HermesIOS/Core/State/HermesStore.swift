@@ -471,7 +471,7 @@ final class HermesStore {
             // session picker and the chat itself read this one, so it never
             // changes shape.
             let page = try await client.sessions(limit: sessionsLimit)
-            sessions = page.sessions ?? []
+            sessions = applyUnreadGuard(page.sessions ?? [])
 
             // The sessions screen can also cover every profile, or only the
             // archived conversations. That list comes from the unified
@@ -483,7 +483,7 @@ final class HermesStore {
                     archived: sessionScope.archived,
                     profile: "all"
                 )
-                scopedSessions = unified.sessions ?? []
+                scopedSessions = applyUnreadGuard(unified.sessions ?? [])
             }
         } catch {
             lastError = Self.describe(error)
@@ -536,6 +536,14 @@ final class HermesStore {
         if isStreaming { cancelStreaming() }
         currentSessionID = session.id
         runtimeSessionID = nil
+        // Opening a conversation clears its unread flag — the user is now
+        // looking at it (the desktop's clearUnreadOnOpen). Best-effort and
+        // off the critical path: a failed write is healed by the next honest
+        // refresh. The desktop clears the whole conversation family; the
+        // phone clears the row it opened.
+        if session.unread == true {
+            Task { await setUnread(session, unread: false) }
+        }
         do {
             // The latest page: a long conversation opened on its oldest
             // messages reads as the wrong conversation.
@@ -613,6 +621,67 @@ final class HermesStore {
             scopedSessions.removeAll { $0.id == session.id }
         } catch {
             lastError = Self.describe(error)
+        }
+    }
+
+    /// Toggle a conversation's persisted read-state watermark
+    /// (PATCH /api/sessions/{id} `unread`; the desktop's
+    /// session-unread-remote.ts markSessionUnread). The gateway derives the
+    /// flag from its read watermark, so it survives restarts and every
+    /// surface sees the same dot.
+    func setUnread(_ session: SessionInfo, unread: Bool) async {
+        // Guard the write first: a list page already in flight can land after
+        // the PATCH carrying the OLD value (the desktop's write guard,
+        // session-unread-remote.ts UNREAD_WRITE_GUARD_MS).
+        unreadWriteGuard[session.id] = (Date(), unread)
+        do {
+            try await client.mutateSession(id: session.id, body: ["unread": .bool(unread)])
+            if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+                sessions[index].unread = unread
+            }
+            if let index = scopedSessions.firstIndex(where: { $0.id == session.id }) {
+                scopedSessions[index].unread = unread
+            }
+        } catch {
+            // The write failed: the gateway kept the old value, so the guard
+            // must not keep asserting the new one.
+            unreadWriteGuard[session.id] = nil
+            lastError = Self.describe(error)
+        }
+    }
+
+    /// The desktop's unread write guard (session-unread-remote.ts,
+    /// UNREAD_WRITE_GUARD_MS = 10 s): a list page already in flight when the
+    /// flag was written can land after the ack carrying the OLD value.
+    /// Guarded rows outrank that stale page for the window, so a refresh
+    /// racing a mark-read never resurrects the dot.
+    private var unreadWriteGuard: [String: (at: Date, value: Bool)] = [:]
+
+    private static let unreadWriteGuardSeconds: TimeInterval = 10
+
+    /// Re-apply the guarded values onto a freshly fetched page.
+    private func applyUnreadGuard(_ rows: [SessionInfo]) -> [SessionInfo] {
+        let now = Date()
+        unreadWriteGuard = unreadWriteGuard.filter {
+            now.timeIntervalSince($0.value.at) < Self.unreadWriteGuardSeconds
+        }
+        guard !unreadWriteGuard.isEmpty else { return rows }
+        return rows.map { row in
+            guard let entry = unreadWriteGuard[row.id] else { return row }
+            var copy = row
+            copy.unread = entry.value
+            return copy
+        }
+    }
+
+    /// Clear the read state of every listed unread conversation — the
+    /// desktop's sidebar "mark all as read" (filter-menu.tsx). The desktop
+    /// clears its renderer-local finished-turn dots; the phone has no such
+    /// transient source, so this clears the gateway's watermark instead —
+    /// the only unread state the phone sees.
+    func markAllRead(_ listed: [SessionInfo]) async {
+        for session in listed where session.unread == true {
+            await setUnread(session, unread: false)
         }
     }
 
@@ -780,6 +849,50 @@ final class HermesStore {
         }
         finishTurn(turnID: turnID)
         await fillTurnFromTranscript(turnID: turnID)
+        await rebindDurableRowIDs()
+    }
+
+    /// Learn the durable row ids the gateway gave the turn that just ran.
+    ///
+    /// The optimistic turns carry local ids; edits and branches address the
+    /// gateway by the row numbers it minted. Without this the newest exchange
+    /// offers no message action until the transcript is reloaded. The desktop
+    /// rebinds the same way — from the submit receipt's survivor map, or by
+    /// exact content when the client never learned an id (rewind.ts
+    /// applySurvivorRowIds / resolveDurableRowId). A turn whose text matches
+    /// no row keeps its nil id: the menu stays closed rather than aim a cut
+    /// at a guessed row.
+    private func rebindDurableRowIDs() async {
+        guard let sessionID = currentSessionID else { return }
+        guard let response = try? await client.sessionMessages(
+            id: sessionID, limit: 200, order: "latest"
+        ), let rows = response.messages else { return }
+
+        // Rows arrive oldest-first. A row is claimed once, and only a live
+        // row with a durable id is claimable — the same filter the gateway's
+        // own user-turn list uses (gateway_chat_commands.py _user_turns).
+        // Rows a turn already holds are claimed up front: with the same text
+        // sent twice, a fresh turn must bind to the newer row, not reuse an
+        // older turn's number and rewind into the wrong exchange.
+        var claimed = Set(turns.compactMap { $0.rowID })
+        func match(_ role: HermesRole, _ text: String) -> Int? {
+            rows.first { row in
+                guard let durable = durableRowID(row), !claimed.contains(durable) else { return false }
+                guard row.resolvedRole == role, row.displayKind != "hidden" else { return false }
+                return row.resolvedText.trimmingCharacters(in: .whitespacesAndNewlines) == text
+            }.flatMap { durableRowID($0) }
+        }
+        for index in turns.indices {
+            guard turns[index].rowID == nil else { continue }
+            let role = turns[index].role
+            guard role == .user || role == .assistant else { continue }
+            let text = turns[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if let durable = match(role, text) {
+                claimed.insert(durable)
+                turns[index].rowID = durable
+            }
+        }
     }
 
     /// The id the gateway addresses this session by, creating the session when
@@ -956,6 +1069,20 @@ final class HermesStore {
 
         case .textDelta(_, let text, _):
             turns[index].text += text
+
+        case .reaction(let rowID, let reactions, let role):
+            // The agent's reaction lands on its own row, which is not
+            // necessarily the turn being streamed: find it by its durable
+            // number, or fall back to the newest row of the role the event
+            // names (a row this page never fetched keeps no number yet).
+            if let target = turns.firstIndex(where: { $0.rowID == rowID }) {
+                turns[target].reactions = reactions
+            } else {
+                let want: HermesRole = role == "user" ? .user : .assistant
+                if let target = turns.lastIndex(where: { $0.role == want }) {
+                    turns[target].reactions = reactions
+                }
+            }
 
         case .interimText(_, let text):
             // An interim comment seals the current segment as its own bubble.
@@ -1278,7 +1405,7 @@ extension HermesStore {
                 slashNote("上一回合沒有可重送的文字。")
                 return
             }
-            let rewound = await slashMutate(operation: "rewind", payload: ["target_message_id": .number(Double(rowID))], sessionID: sessionID, reloadTranscript: true)
+            let rewound = await slashMutate(operation: "rewind", payload: ["target_message_id": .number(Double(rowID))], sessionID: sessionID, reloadTranscript: true) != nil
             // Only a rewind that landed is retried: a refused one has already
             // been reported, and resending after it would duplicate the turn.
             guard rewound else { return }
@@ -1348,14 +1475,18 @@ extension HermesStore {
     }
 
     /// One fenced own-surface write, with the identity the gateway requires.
+    ///
+    /// Answers with the gateway's receipt on a write that landed, nil on one
+    /// it refused — a branch needs the receipt's child id, the rest only need
+    /// the fact that the cut happened.
     @discardableResult
     private func slashMutate(
         operation: String,
         payload: [String: HermesValue],
         sessionID: String,
         reloadTranscript: Bool
-    ) async -> Bool {
-        var landed = false
+    ) async -> HermesValue? {
+        var receipt: HermesValue?
         do {
             // The revision and the generation a write is fenced by come off one
             // session.resume — the same read the gateway's own mutation path
@@ -1364,9 +1495,9 @@ extension HermesStore {
             // refused, so the resume is the source of record here.
             guard let resume = await slashResume(sessionID: sessionID) else {
                 slashNote("讀不到這個對話的目前狀態，沒有可寫入的版本。")
-                return false
+                return nil
             }
-            _ = try await socket.sessionMutate(
+            receipt = try await socket.sessionMutate(
                 sessionID: resume.runtime,
                 identity: SessionMutationIdentity(
                     requestID: UUID().uuidString.lowercased(),
@@ -1378,7 +1509,6 @@ extension HermesStore {
             )
             lastError = nil
             slashNote(operationDoneNote(operation))
-            landed = true
         } catch {
             let described = Self.describe(error)
             lastError = described
@@ -1387,7 +1517,7 @@ extension HermesStore {
         if reloadTranscript {
             await refreshTranscript()
         }
-        return landed
+        return receipt
     }
 
     /// The revision and execution generation a slash mutation is fenced by.
@@ -1396,12 +1526,18 @@ extension HermesStore {
     /// path makes, so the pair can never disagree. Nil when the session cannot
     /// be resumed.
     private func slashResume(sessionID: String) async -> (revision: Int, generation: Int?, runtime: String)? {
+        await resumeKey(currentSessionID ?? sessionID)
+    }
+
+    /// The fence pair for one stored session key, off a session.resume of
+    /// that key itself — a conversation outside the open one is fenced the
+    /// same way (branching a listed conversation).
+    private func resumeKey(_ key: String) async -> (revision: Int, generation: Int?, runtime: String)? {
         // session.resume addresses the durable session key, not the runtime id a
         // live turn mints — the two are never the same, and a stored-key resume
         // is what opens a session in the first place (attach does the same). The
         // reply's session_id is the runtime id a session-scoped write must use,
         // so a conversation opened but never run still gets one.
-        let key = currentSessionID ?? sessionID
         guard let result = try? await socket.call(
             "session.resume",
             params: ["session_id": .string(key)]
@@ -1457,6 +1593,275 @@ extension HermesStore {
         }
         guard userRows.count >= turnsBack else { return nil }
         return userRows[userRows.count - turnsBack]
+    }
+
+    // MARK: - Message-level operations
+
+    /// Rewrite a user turn and resend it.
+    ///
+    /// The desktop's edit is a cut plus a resend: the turn's own row is named
+    /// and the owner rewinds to it under the revision fence, then the new text
+    /// goes out as an ordinary turn
+    /// (apps/desktop/src/api/canonical-protocol.ts splitRewindSubmit). A live
+    /// turn is interrupted first, not waited out — the desktop's fast edit
+    /// interrupts instead of racing the busy refusal
+    /// (use-prompt-actions/index.ts:784; rewind.ts runRewindSubmit). A turn
+    /// the gateway never numbered never reached the transcript: there is
+    /// nothing to cut, so the bubble is replaced and the text goes out
+    /// plainly — the failed-turn path of rewind.ts planEdit.
+    func editTurn(turnID: String, newText: String) async {
+        let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let index = turns.firstIndex(where: { $0.id == turnID }),
+              turns[index].role == .user else { return }
+        // The desktop's planEdit sends nothing when the text is unchanged.
+        guard turns[index].text.trimmingCharacters(in: .whitespacesAndNewlines) != text else { return }
+        // A live turn is interrupted before any cut or resubmit — the
+        // desktop's fast edit interrupts instead of racing the busy refusal
+        // (use-prompt-actions/index.ts:784). Waiting it out would make an
+        // edit during streaming impossible, and send() refuses while busy.
+        if isStreaming { await interruptTurn() }
+        guard let rowID = turns[index].rowID else {
+            // The transcript is the authority on whether the row exists: a
+            // turn interrupted mid-send may already be stored by the time
+            // the interrupt lands, so learn the row before giving up on it.
+            // The index stays valid — neither the interrupt nor the rebind
+            // adds or removes a row.
+            await rebindDurableRowIDs()
+            if let durable = turns[index].rowID {
+                await resendAfterRewind(rowID: durable, text: text, failureNote: "這個對話還沒有存到閘道器上，無法編輯。")
+                return
+            }
+            // Nothing reached the gateway: replace the bubble and resubmit.
+            // The reply that never formed goes with it — an empty assistant
+            // turn left behind would spin forever.
+            if index + 1 < turns.count, turns[index + 1].role == .assistant,
+               turns[index + 1].text.isEmpty, turns[index + 1].toolCalls.isEmpty {
+                turns.remove(at: index + 1)
+            }
+            turns.remove(at: index)
+            await send(text)
+            return
+        }
+        await resendAfterRewind(rowID: rowID, text: text, failureNote: "這個對話還沒有存到閘道器上，無法編輯。")
+    }
+
+    /// The shared cut-and-resend of edit and regenerate: a fenced rewind,
+    /// then the text goes out as an ordinary turn. A refused cut leaves the
+    /// transcript as it was, so the resend would duplicate the turn — it is
+    /// skipped, and the refusal already shown.
+    private func resendAfterRewind(rowID: Int, text: String, failureNote: String) async {
+        guard let sessionID = currentSessionID ?? runtimeSessionID else {
+            slashNote(failureNote)
+            return
+        }
+        let rewound = await slashMutate(
+            operation: "rewind",
+            payload: ["target_message_id": .number(Double(rowID))],
+            sessionID: sessionID,
+            reloadTranscript: true
+        ) != nil
+        guard rewound else { return }
+        draft = ""
+        await send(text)
+    }
+
+    /// Ask the agent to answer a turn again.
+    ///
+    /// The desktop's reload is a cut-and-resend aimed at the user row that
+    /// produced the reply: the gateway archives that turn and everything after
+    /// it, then the same text goes out again (rewind.ts planReload; the owner
+    /// path turns the cut into a fenced rewind through
+    /// canonical-protocol.ts splitRewindSubmit). The cut aims at the user turn
+    /// before the tapped reply, because the gateway's rewind only accepts a
+    /// live human row (gateway_chat_commands.py _user_turns). A reply that
+    /// never formed, under a user turn the gateway never numbered, resubmits
+    /// plainly — the failed-turn path of planReload; a reply with content
+    /// would be lost by a cut the gateway cannot aim, so it refuses.
+    func regenerateTurn(turnID: String) async {
+        guard let index = turns.firstIndex(where: { $0.id == turnID }),
+              turns[index].role == .assistant else { return }
+        guard let priorIndex = turns[..<index].lastIndex(where: { $0.role == .user }) else {
+            slashNote("找不到要重試的那一回合。")
+            return
+        }
+        let user = turns[priorIndex]
+        let text = user.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            slashNote("那一回合沒有可以重送的文字。")
+            return
+        }
+        // Interrupt before cutting, as the desktop does: a live reply is
+        // cut, not waited out — and the user row may already be stored by
+        // the time the interrupt lands.
+        if isStreaming { await interruptTurn() }
+        guard let rowID = turns[priorIndex].rowID else {
+            await rebindDurableRowIDs()
+            guard turns[priorIndex].role == .user else { return }
+            guard let durable = turns[priorIndex].rowID else {
+                // The user turn never reached the gateway. Only an answer that
+                // never formed is replaced by a plain resubmit. Both bubbles go:
+                // resubmitting appends a fresh user turn, and keeping the old
+                // one would show the same prompt twice.
+                let reply = turns[index]
+                guard reply.text.isEmpty, reply.toolCalls.isEmpty else {
+                    slashNote("那一回合還沒有存到閘道器上，無法安全地重試。")
+                    return
+                }
+                turns.remove(at: index)
+                turns.remove(at: priorIndex)
+                await send(text)
+                return
+            }
+            await resendAfterRewind(rowID: durable, text: text, failureNote: "這個對話還沒有存到閘道器上，無法重試。")
+            return
+        }
+        await resendAfterRewind(rowID: rowID, text: text, failureNote: "這個對話還沒有存到閘道器上，無法重試。")
+    }
+
+    /// Whether a cut at this turn would archive a later user turn — the
+    /// desktop asks before such a deep cut (rewind.ts confirmIfDeepCut;
+    /// laterVisibleUserTurns counts visible user rows, persisted or not).
+    func hasUserTurnsAfter(turnID: String) -> Bool {
+        guard let index = turns.firstIndex(where: { $0.id == turnID }) else { return false }
+        return turns.suffix(from: index + 1).contains { $0.role == .user }
+    }
+
+    // MARK: - Reactions
+
+    /// Set or retract the phone user's reaction on a message (RPC
+    /// message.react; tui_gateway/methods_session.py:1216).
+    ///
+    /// Tapback semantics are the gateway's: one reaction per author, the
+    /// same emoji again retracts, nil clears. A row the gateway never
+    /// numbered is named by its role instead — the gateway then reacts to
+    /// the newest live row of that role, which is how a message that is
+    /// still streaming gets its reaction (the contract's newest_role). The
+    /// reply carries the row's full reaction list and replaces the local
+    /// one; the desktop paints first and persists behind, the phone waits
+    /// for the write so the list cannot drift from the gateway's.
+    func reactToMessage(turnID: String, emoji: String?) async {
+        guard let index = turns.firstIndex(where: { $0.id == turnID }) else { return }
+        let turn = turns[index]
+        // The runtime id, resolved the way a fenced write resolves it: a
+        // live turn already carries one, an opened-but-unrun session mints
+        // one through session.resume.
+        let runtime: String?
+        if let live = runtimeSessionID {
+            runtime = live
+        } else {
+            runtime = await slashResume(sessionID: currentSessionID ?? "")?.runtime
+        }
+        guard let runtime else {
+            slashNote("這個對話還沒有連上閘道器，無法加回應。")
+            return
+        }
+        var params: [String: HermesValue] = [
+            "session_id": .string(runtime),
+            "author": .string("user")
+        ]
+        params["emoji"] = emoji.map { .string($0) } ?? .null
+        if let rowID = turn.rowID {
+            params["row_id"] = .number(Double(rowID))
+        } else if turn.role == .user || turn.role == .assistant,
+                  // The newest row of the turn's own role — a reply streams
+                  // in after its user turn, so "the last turn" is not the
+                  // test; the gateway resolves the role's newest row itself
+                  // (the desktop reaches any unnumbered message this way).
+                  turns.last(where: { $0.role == turn.role })?.id == turn.id {
+            params["newest_role"] = .string(turn.role == .user ? "user" : "assistant")
+        } else {
+            slashNote("這則訊息還沒有存到閘道器上，無法加回應。")
+            return
+        }
+        do {
+            let result = try await socket.call("message.react", params: params)
+            guard case .object(let fields) = result, let list = fields["reactions"]?.array else { return }
+            let parsed: [HermesReaction] = list.compactMap { item in
+                guard let obj = item.object, let emoji = obj["emoji"]?.string else { return nil }
+                return HermesReaction(
+                    emoji: emoji,
+                    author: obj["author"]?.string ?? "user",
+                    at: obj["at"]?.number
+                )
+            }
+            // The transcript can be replaced while the write is in flight (a
+            // compression reload, a branch opening another conversation):
+            // re-find the row by its local id and let the write go when it
+            // is gone — the gateway holds the reaction either way, and a
+            // reload shows it.
+            guard let target = turns.firstIndex(where: { $0.id == turnID }) else { return }
+            turns[target].reactions = parsed
+            lastError = nil
+        } catch {
+            let described = Self.describe(error)
+            lastError = described
+            slashNote("回應沒有加上：" + described)
+        }
+    }
+
+    /// Branch the conversation from a turn.
+    ///
+    /// The message-level branch names the row it copies through, unlike the
+    /// session-level one that copies everything
+    /// (apps/desktop/src/api/canonical-protocol.test.ts:257).
+    func branchFromTurn(rowID: Int) async {
+        guard let sessionID = currentSessionID ?? runtimeSessionID else {
+            slashNote("這個對話還沒有存到閘道器上，無法分支。")
+            return
+        }
+        guard let receipt = await slashMutate(
+            operation: "branch",
+            payload: ["through_message_id": .number(Double(rowID))],
+            sessionID: sessionID,
+            reloadTranscript: false
+        ) else { return }
+        let child = receipt.object?["branched_session_id"]?.string
+        await loadSessions()
+        guard let child else {
+            slashNote("已送出分支，但閘道器沒有回傳新對話的代號。")
+            return
+        }
+        // The receipt's child is a stored conversation now; opening it is what
+        // the desktop does with a branch result (canonical-protocol.ts maps
+        // the receipt onto the child's own session state).
+        await openSession(SessionInfo(id: child))
+    }
+
+    /// Branch a listed conversation: the session-level branch copies the
+    /// transcript as it stands through the same `session.mutate` branch
+    /// operation the desktop's branchStoredSession uses, then opens the
+    /// child. Any listed conversation can be branched, not only the open
+    /// one — the resume addresses the target's own stored key.
+    @discardableResult
+    func branchSession(_ session: SessionInfo) async -> Bool {
+        guard let resume = await resumeKey(session.id) else {
+            lastError = "讀不到這個對話的目前狀態，沒有可分支的版本。"
+            return false
+        }
+        do {
+            let receipt = try await socket.sessionMutate(
+                sessionID: resume.runtime,
+                identity: SessionMutationIdentity(
+                    requestID: UUID().uuidString.lowercased(),
+                    expectedRevision: resume.revision,
+                    expectedGeneration: resume.generation
+                ),
+                operation: "branch",
+                payload: [:]
+            )
+            guard let child = receipt.object?["branched_session_id"]?.string, !child.isEmpty else {
+                lastError = "已送出分支，但閘道器沒有回傳新對話的代號。"
+                return false
+            }
+            lastError = nil
+            await loadSessions()
+            await openSession(SessionInfo(id: child))
+            return true
+        } catch {
+            lastError = Self.describe(error)
+            return false
+        }
     }
 
     /// Re-read the transcript after a write that changed it. The transcript

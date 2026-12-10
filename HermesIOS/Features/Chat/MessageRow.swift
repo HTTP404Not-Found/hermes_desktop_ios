@@ -19,8 +19,10 @@ struct MessageRow: View {
             switch turn.role {
             case .user:
                 userTurn
+                    .modifier(MessageActionMenu(turn: turn))
             case .assistant:
                 assistantTurn
+                    .modifier(MessageActionMenu(turn: turn))
             case .system:
                 systemNote
             case .tool:
@@ -50,21 +52,29 @@ struct MessageRow: View {
     private var userTurn: some View {
         HStack {
             Spacer(minLength: 44)
-            Text(turn.text)
-                .font(Typo.body)
-                .foregroundStyle(Palette.textPrimary)
-                .multilineTextAlignment(.leading)
-                .textSelection(.enabled)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .background {
-                    RoundedRectangle(cornerRadius: Metrics.radiusSurface, style: .continuous)
-                        .fill(accent.opacity(0.14))
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(turn.text)
+                    .font(Typo.body)
+                    .foregroundStyle(Palette.textPrimary)
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background {
+                        RoundedRectangle(cornerRadius: Metrics.radiusSurface, style: .continuous)
+                            .fill(accent.opacity(0.14))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Metrics.radiusSurface, style: .continuous)
+                            .strokeBorder(accent.opacity(0.22), lineWidth: Metrics.hairline)
+                    }
+
+                if !turn.reactions.isEmpty {
+                    ReactionBadges(reactions: turn.reactions) { emoji in
+                        Task { await store.reactToMessage(turnID: turn.id, emoji: emoji) }
+                    }
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: Metrics.radiusSurface, style: .continuous)
-                        .strokeBorder(accent.opacity(0.22), lineWidth: Metrics.hairline)
-                }
+            }
         }
     }
 
@@ -84,6 +94,12 @@ struct MessageRow: View {
                     }
                 } else {
                     MarkdownText(source: prose)
+                }
+
+                if !turn.reactions.isEmpty {
+                    ReactionBadges(reactions: turn.reactions) { emoji in
+                        Task { await store.reactToMessage(turnID: turn.id, emoji: emoji) }
+                    }
                 }
 
                 // A file the answer delivered, as the desktop's card. A turn

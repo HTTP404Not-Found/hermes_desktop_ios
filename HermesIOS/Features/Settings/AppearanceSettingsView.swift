@@ -14,6 +14,7 @@ struct AppearanceSettingsView: View {
             accentSection
             themeSection
             canvasSection
+            reactionsSection
             textSection
         }
         .listStyle(.insetGrouped)
@@ -97,6 +98,21 @@ struct AppearanceSettingsView: View {
             SettingsSectionLabel(title: "畫面")
         } footer: {
             Text("在內容後方畫一層柔和的強調色光暈。關閉後可省下一些耗電。")
+        }
+    }
+
+    // MARK: - Reactions
+
+    private var reactionsSection: some View {
+        Section {
+            Toggle("訊息回應", isOn: Binding(
+                get: { settings.reactionsEnabled },
+                set: { settings.reactionsEnabled = $0 }
+            ))
+        } header: {
+            SettingsSectionLabel(title: "訊息")
+        } footer: {
+            Text("iMessage 風格的表情回應 — 你可以給訊息加回應，Hermes 也能回應你的訊息。")
         }
     }
 
