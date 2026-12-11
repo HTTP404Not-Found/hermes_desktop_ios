@@ -286,6 +286,25 @@ struct Composer: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止")
+
+                // The desktop's busy Send becomes a queue action whenever the
+                // composer holds a payload
+                // (apps/desktop/src/app/chat/composer/busy-submit-state.ts:44-49):
+                // the message waits for the running turn instead of being
+                // dropped. The stop control stays next to it.
+                if canSend {
+                    Button(action: send) {
+                        Image(systemName: "tray.and.arrow.down")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background {
+                                Circle().fill(accent)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("排入佇列")
+                }
             } else {
                 Button(action: onDictate) {
                     Image(systemName: isDictating ? "waveform" : "mic.fill")

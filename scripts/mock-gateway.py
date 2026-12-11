@@ -3903,9 +3903,16 @@ class SocketSession:
             if params.get("queued") is True:
                 with LOCK:
                     STATE["queued_prompts"].setdefault(stored, []).append(text)
-                # The receipt carries the admission id — that, never the
-                # status, is what a client reads back (gateway_queue.py).
-                self.result(request_id, {"status": "queued", "admission_id": f"adm-{uuid.uuid4().hex}"})
+                # Two receipt shapes, and a client has to read both: a
+                # gateway that owns the session queues the row in place and
+                # answers the status alone
+                # (tui_gateway/session_auto_continue.py:400-455), while a row
+                # forwarded to the owning gateway carries the admission id
+                # (tui_gateway/methods_prompt.py:778).
+                if self.turn_thread and self.turn_thread.is_alive():
+                    self.result(request_id, {"status": "queued"})
+                else:
+                    self.result(request_id, {"status": "queued", "admission_id": f"adm-{uuid.uuid4().hex}"})
                 return
             with LOCK:
                 if find_session(stored) is None:

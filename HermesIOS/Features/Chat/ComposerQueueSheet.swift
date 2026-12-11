@@ -362,11 +362,11 @@ struct ComposerQueueSheet: View {
         EmptyStateView(
             systemImage: "tray",
             title: "沒有排隊的訊息",
-            // The phone queues through its own slash command
-            // (HermesStore.queueTurn, HermesStore.swift:2208-2222); the
-            // desktop queues from the composer while a turn runs
+            // The phone queues two ways: the `/queue` slash command
+            // (HermesStore.queueTurn) and the busy send, which the desktop
+            // turns into a queue action while a turn runs
             // (busy-submit-state.ts:44-49).
-            message: "用 /queue 指令排入的訊息會排在這裡，等這一輪結束後依序送出。"
+            message: "回合進行中送出的訊息會排在這裡，等這一輪結束後依序送出。"
         )
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowBackground(Color.clear)

@@ -50,7 +50,7 @@
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器）；桌面版的「已封存對話」清單頁未補 | 已補（設定端） |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
 | G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |
-| G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 忙碌時送鍵變成停止鍵、鍵盤送出被忽略；只有 `/queue` 指令會排入 | 未補 |
+| G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 已補（輸入框的「排入佇列」按鈕＋鍵盤送出都會排進閘道器的 FIFO） | 已補 |
 
 重新稽核（2026-12-12）用**現在的 iOS 原始碼**對照桌面版（舊 tracker 是 2026-12-10 的盤點，已過時）：除上表八項，另有九項是 tracker 未記錄但 iOS 端已有（用量頁、委派模型路由、星圖、收件匣、命令中心、素材庫、對話產出物索引、會話匯入、代理 todo 面板），十項狀態過時。**G8 受契約 §0 規則 1 限制**（禁止第三方相依）：SwiftUI 沒有原生 LaTeX，要嘛自製解析器、要嘛內嵌 JS 引擎。
 
@@ -311,14 +311,18 @@ canonical-protocol.ts:425-431），`/queue` 把訊息放進 owner 的持久 FIFO
 `{"type": "exec", "output": …}`，gateway/session_commands.py:481）。手機版以前把三個都當普通
 提示詞送出。現在 `HermesStore.runSlash` 本地分派：引導接受時顯官方 zh-hant 文案
 （steerQueued／steerNoActiveTurn／steerRejected，zh-hant_session_commands.ts），沒有進行中
-回合或遭拒時改走排入路徑；`/queue` 的成功以收據的 `admission_id` 為準、不看 status（閒置時
-admitted 的收據會被 drain 立即取走而讀 `started`，session_contract.py:53-60；經典 CLI 的
-submit_queued 讀同一個鍵），手機只保留鏡像 `queuedPrompts`（供計數與佇列面板顯示；裸 `/queue` 顯「N 則排隊
+回合或遭拒時改走排入路徑；`/queue` 的成功以收據為準，但收據有兩種形狀：閘道器自己擁有這場對話時，排入只回
+`status: "queued"` 而**沒有** admission id（tui_gateway/session_auto_continue.py:400-455），
+轉送給擁有者時才帶 admission id（tui_gateway/methods_prompt.py:778）；閒置時 admitted 的收據會被
+drain 立即取走而讀 `started`（gateway/session_contract.py:53-60），那不是排入。手機兩種都算出
+成功（`HermesStore.readQueueReceipt`），但只有真的排進佇列的那一種會進鏡像 `queuedPrompts`
+（供計數與佇列面板顯示；裸 `/queue` 顯「N 則排隊
 訊息」），回合結束時鏡像移出頭一筆；`/usage` 原樣顯示閘道器的 `output`。提示文字以 50 字
 截斷（桌面版 PREVIEW_CHARS）。假閘道器加上同一條線路（`session.steer` 缺整數 generation 回
-4001、`prompt.submit` 的 `queued:true` 回 status＋admission_id 且不建使用者列、`slash.exec`
-回 output）；`scripts/probe-slash-queue.py` 四項全過（queued admission 帶 admission id、
-steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；**這一版面板看得到的是用 `/queue` 指令排進去的訊息**——回合進行中時 iPhone 版的送鍵會變成停止鍵，鍵盤上的送出也會被忽略（訊息留在輸入框、沒有提示），桌面版則是把訊息排進閘道器的 FIFO、等這一輪結束再依序送出（`busy-submit-state.ts` 的 busyAction），這個缺口接下來要補；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
+4001、`prompt.submit` 的 `queued:true` 回 status（忙碌時不帶 admission id、閒置時帶）且不建
+使用者列、`slash.exec` 回 output）；`scripts/probe-slash-queue.py` 五項全過（queued admission 帶
+admission id、忙碌時排入只回 status 不帶 id、steer 帶 generation、steer 缺 generation 被拒、
+usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；**忙碌送出的缺口已補（2026-12-12）**：回合進行中時輸入框多了一顆「排入佇列」按鈕（桌面版的 busy Send 也是這樣——busyAction 變成 queue，`busy-submit-state.ts:44-49`），鍵盤上的送出同樣會排入；訊息交給閘道器的持久 FIFO（`prompt.submit` 帶 `queued: true`），等這一輪結束後依序送出，輸入框留下「已排入佇列」的提示，佇列面板也會多出一列；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
 
