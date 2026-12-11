@@ -34,6 +34,10 @@
    `Core/State/HermesStore.swift` 加入推理計時（`reasoningBegunAt`／`reasoningEndedAt`）與
    `dismissedToolRows`（B5）。三處都是**既有結構缺欄位**：被拒與耗時要隨列解析、計時與
    隱藏狀態要跨畫面共享，沒有 extension 點。
+   **例外（2026-12-11，第八處）**：A5 觸及 `Core/Storage/AppSettings.swift`：
+   加入 `showTimelineRail`（桌面版 `hideThreadTimeline` 的 show 形式，預設開＝桌面版預設
+   false；外觀頁持有，gate 時間軸軌的顯示與轉錄右內距——桌面版 store/thread-timeline.ts
+   與外觀設定「隱藏對話時間軸列」是同一個偏好）。偏好要隨其他設定持久化，沒有 extension 點。
    兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；

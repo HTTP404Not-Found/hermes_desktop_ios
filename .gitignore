@@ -25,3 +25,6 @@ xcuserdata/
 .build-check-tool-output
 .hermes-scratch/
 .hermes-probe-home/
+
+# Session scratch scripts written by tooling runs (never commit).
+.tmp_*
