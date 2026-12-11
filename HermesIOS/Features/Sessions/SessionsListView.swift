@@ -14,6 +14,11 @@ struct SessionsListView: View {
 
     @State private var local = SessionsStore()
     @State private var pullRequests = SessionPullRequestStore()
+    // The pull requests the gateway's git list answered, with their state.
+    @State private var prBuckets = SessionPullRequestBucketStore()
+    // The filter and view preferences, shared with the other list surfaces.
+    @State private var filters = SessionFilterStore.shared
+    @State private var showFilterPanel = false
     @State private var query = ""
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
@@ -50,6 +55,8 @@ struct SessionsListView: View {
             .task { await local.configure(with: settings) }
             // The projects the move-to-project action offers.
             .task { await store.loadProjects() }
+            // The profiles the filter panel offers.
+            .task { await store.loadProfiles() }
             .task {
                 await pullRequests.configure(with: settings)
                 // The pull request a conversation opened is recovered from
@@ -58,13 +65,34 @@ struct SessionsListView: View {
                 // here rather than waiting for the row count to change.
                 await pullRequests.scan(listSessions)
             }
+            .task {
+                await prBuckets.configure(with: settings)
+                // The pull request list follows the repositories on screen: it
+                // is the only source that says which state a pull request is
+                // in, and therefore the only one the buckets can read.
+                await prBuckets.load(sessions: listSessions, recovered: recoveredPullRequestNumbers)
+            }
             .task(id: query) { await runSearch() }
             .onChange(of: listSessions.count) { _, _ in
                 // Later pages are scanned as they arrive.
                 Task { await pullRequests.scan(listSessions) }
+                Task { await prBuckets.load(sessions: listSessions, recovered: recoveredPullRequestNumbers) }
             }
             .sheet(isPresented: $showImport) {
                 NavigationStack { SessionImportView() }
+            }
+            .sheet(isPresented: $showFilterPanel) {
+                SessionFilterPanel(
+                    filters: filters,
+                    projects: store.projects,
+                    profiles: store.profiles,
+                    hasCost: hasCost,
+                    pullRequests: prBuckets,
+                    showsPRRowField: showsPRRowField,
+                    narrowsByProfile: narrowsByProfile,
+                    onShowArchived: { applyArchived($0) },
+                    onResetDefaults: { resetDefaults() }
+                )
             }
             .sheet(item: $projectTarget) { session in
                 ProjectPickerSheet(
@@ -245,7 +273,8 @@ struct SessionsListView: View {
             SessionRowView(
                 item: item,
                 accent: accent,
-                pullRequest: pullRequests.pullRequest(for: item.session.id)
+                pullRequest: pullRequests.pullRequest(for: item.session.id),
+                pullRequestBadge: prBuckets.badge(for: item.session)
             )
         }
         .buttonStyle(.plain)
@@ -374,6 +403,9 @@ struct SessionsListView: View {
                     ForEach(HermesStore.SessionScope.allCases) { scope in
                         FilterChip(title: scope.title, isSelected: store.sessionScope == scope, accent: accent) {
                             store.sessionScope = scope
+                            // The archived scope and the panel's archived
+                            // switch are one view seen from two places.
+                            filters.showArchived = (scope == .archived)
                             Task { await store.loadSessions() }
                         }
                     }
@@ -386,7 +418,15 @@ struct SessionsListView: View {
 
     private var emptyState: some View {
         Group {
-            if query.isEmpty {
+            if filters.narrowsList {
+                EmptyStateView(
+                    systemImage: "line.3.horizontal.decrease",
+                    title: "沒有符合篩選條件的對話",
+                    message: "目前的篩選把每一場對話都藏起來了。放寬條件，或把篩選恢復成預設值。",
+                    actionTitle: "重設為預設值",
+                    action: { resetDefaults() }
+                )
+            } else if query.isEmpty {
                 EmptyStateView(
                     systemImage: "bubble.left.and.bubble.right",
                     title: "尚無對話",
@@ -414,6 +454,19 @@ struct SessionsListView: View {
                 ProgressView()
                     .controlSize(.small)
             }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            // The desktop's filter menu, as one button. An engaged filter
+            // reads as "this control is doing something", never as an accent
+            // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
+            Button {
+                showFilterPanel = true
+            } label: {
+                Image(systemName: filters.filtersActive
+                      ? "line.3.horizontal.decrease.circle.fill"
+                      : "line.3.horizontal.decrease.circle")
+            }
+            .accessibilityLabel("篩選與顯示")
         }
         ToolbarItem(placement: .topBarTrailing) {
             // The desktop offers this in its filter menu: the newest run of
@@ -534,7 +587,40 @@ struct SessionsListView: View {
         // The ranking is applied here rather than asked of the gateway: the
         // same list is shared with the chat drawer and the session picker,
         // and the desktop ranks its rows on the screen too.
-        return ordering.apply(filter.apply(base))
+        //
+        // The desktop narrows the list before it groups it
+        // (apps/desktop/src/app/chat/sidebar/index.tsx:521-586), so the
+        // filter panel's groups run here, on the flat list, and the grouping
+        // sees what is left.
+        return ordering.apply(filter.apply(matching(base)))
+    }
+
+    /// The conversations the filter panel keeps.
+    ///
+    /// Every group is a union: a conversation survives when its bucket is one
+    /// of the checked ones, so checking nothing leaves nothing.
+    private func matching(_ items: [SessionListItem]) -> [SessionListItem] {
+        items.filter { item in
+            let bucket = SessionStatusBucket.bucket(for: item, currentSessionID: store.currentSessionID)
+            guard filters.statusBuckets.contains(bucket) else { return false }
+
+            if !filters.projectFilter.isEmpty {
+                guard filters.projectFilter.contains(SessionFilterStore.projectKey(for: item.session)) else {
+                    return false
+                }
+            }
+
+            // A list scoped to one profile is already that profile's, so the
+            // profile boxes only narrow the list that covers them all.
+            if narrowsByProfile, !filters.profileFilter.isEmpty {
+                guard filters.profileFilter.contains(SessionFilterStore.profileKey(for: item.session)) else {
+                    return false
+                }
+            }
+
+            guard filters.prBuckets.contains(prBuckets.bucket(for: item.session)) else { return false }
+            return true
+        }
     }
 
     /// The keys of every group, so all of them can be folded at once.
@@ -542,8 +628,60 @@ struct SessionsListView: View {
         groups.map(\.key)
     }
 
+    /// Whether any conversation reports spend: the desktop keeps the cost
+    /// field out of the menu until one does.
+    private var hasCost: Bool {
+        listSessions.contains { $0.cost > 0 }
+    }
+
+    /// Whether the pull-request row field has anything to show.
+    ///
+    /// The desktop only offers the field where `gh` answered; a phone also
+    /// has the pull requests the conversations recovered from their
+    /// transcripts, so the field stays as long as one of them is known.
+    private var showsPRRowField: Bool {
+        prBuckets.isAvailable || listSessions.contains { pullRequests.pullRequest(for: $0.id) != nil }
+    }
+
+    /// Whether the profile boxes narrow the list: a list scoped to one
+    /// profile is already that profile's.
+    private var narrowsByProfile: Bool {
+        store.sessionScope == .all && store.profiles.count > 1
+    }
+
+    /// The pull request numbers the conversations recovered from their
+    /// transcripts, which the git list asks about by number.
+    private var recoveredPullRequestNumbers: [String: Int] {
+        var numbers: [String: Int] = [:]
+        for session in listSessions {
+            if let number = pullRequests.pullRequest(for: session.id)?.number {
+                numbers[session.id] = number
+            }
+        }
+        return numbers
+    }
+
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: displayedItems, mode: grouping.mode, projects: store.projects, currentSessionID: store.currentSessionID)
+        let base = SessionGrouping.groups(
+            from: displayedItems,
+            mode: grouping.mode,
+            projects: store.projects,
+            currentSessionID: store.currentSessionID
+        )
+        // The desktop's project tree previews three conversations per project
+        // (apps/desktop/src/store/projects.ts, `projectTreePreviewLimit`);
+        // the panel's "show all sessions" switch replaces the preview with
+        // the complete list.
+        guard grouping.mode == .project, !filters.showAllSessions else { return base }
+        return base.map { group in
+            guard group.key.hasPrefix("project:"), group.items.count > 3 else { return group }
+            return SessionGroup(
+                key: group.key,
+                title: group.title,
+                isHead: group.isHead,
+                items: Array(group.items.prefix(3))
+            )
+        }
     }
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
@@ -607,6 +745,25 @@ struct SessionsListView: View {
         guard let session = deleteTarget else { return }
         deleteTarget = nil
         Task { await store.deleteSession(session) }
+    }
+
+    /// Show the archived conversations, or the live ones.
+    private func applyArchived(_ showArchived: Bool) {
+        filters.showArchived = showArchived
+        store.sessionScope = showArchived ? .archived : .active
+        Task { await store.loadSessions() }
+    }
+
+    /// Every knob the filter panel owns, back to the view as it ships.
+    ///
+    /// The desktop's reset also drops the grouping and the sort
+    /// (`resetSidebarView`), and a phone keeps the grouping in a store of
+    /// its own.
+    private func resetDefaults() {
+        filters.resetToDefaults()
+        ordering = .updated
+        grouping.mode = .date
+        applyArchived(false)
     }
 
     private func flash(_ message: String) {

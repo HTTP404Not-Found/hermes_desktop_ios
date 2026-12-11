@@ -193,7 +193,21 @@ actor HermesClient {
 
     func postRaw(_ path: String, body: Data?, contentType: String) async throws -> Data {
         guard let baseURL else { throw HermesError.notConfigured }
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        // The profile rides on the query string the same way it rides on
+        // every REST call (`?profile=`), so a request that names its own
+        // body keeps working under a switched profile. The audio endpoints
+        // take it (`web_routers/audio.py`, "profile: Optional[str] = None")
+        // and the desktop's own `speakText` sends it too
+        // (`apps/desktop/src/api/system.ts`).
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        ) else { throw HermesError.transport("無效的伺服器網址") }
+        if let profile = await profileName(), !profile.isEmpty {
+            components.queryItems = [URLQueryItem(name: "profile", value: profile)]
+        }
+        guard let url = components.url else { throw HermesError.transport("無法建立請求網址") }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.httpBody = body

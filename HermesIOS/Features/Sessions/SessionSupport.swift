@@ -541,6 +541,15 @@ struct SessionRowView: View {
     /// The pull request this conversation opened, when it was recovered
     /// from the transcript.
     var pullRequest: SessionPullRequest? = nil
+    /// The pull request with its state, when the gateway's git list answered.
+    var pullRequestBadge: SessionPullRequestBadge? = nil
+
+    /// The readouts this row carries.
+    ///
+    /// The desktop reads them from its sidebar store instead of from props,
+    /// so one switch repaints every row at once
+    /// (apps/desktop/src/app/chat/sidebar/session-row.tsx).
+    private var fields: Set<SessionRowField> { SessionFilterStore.shared.rowFields }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -578,13 +587,10 @@ struct SessionRowView: View {
                             .accessibilityLabel("目前開啟中")
                     }
 
-                    Text(SessionClock.age(for: item.date))
-                        .font(Typo.micro)
-                        .foregroundStyle(Palette.textTertiary)
-                        .lineLimit(1)
+                    trailing
                 }
 
-                if !item.preview.isEmpty {
+                if fields.contains(.preview), !item.preview.isEmpty {
                     Text(item.preview)
                         .font(Typo.callout)
                         .foregroundStyle(Palette.textSecondary)
@@ -610,21 +616,111 @@ struct SessionRowView: View {
                             }
                             .foregroundStyle(Palette.textTertiary)
                         }
-                        if let pullRequest {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.triangle.pull")
-                                    .font(.system(size: 9))
-                                Text(pullRequest.number.map { "#\($0)" } ?? "PR")
-                                    .font(Typo.monoSmall)
-                            }
-                            .foregroundStyle(Palette.textTertiary)
-                            .accessibilityLabel("已開啟 pull request")
-                        }
                     }
                 }
             }
         }
         .contentShape(Rectangle())
+    }
+
+    /// The right-aligned slot the desktop fills with the chips and the figures.
+    ///
+    /// Everything the show menu puts after the title shares one slot, in
+    /// reading order: the identity chips first, then the figures
+    /// (apps/desktop/src/app/chat/sidebar/session-row.tsx).
+    @ViewBuilder
+    private var trailing: some View {
+        HStack(spacing: 6) {
+            if fields.contains(.profile), let profile = profileTag {
+                HStack(spacing: 3) {
+                    Image(systemName: "person")
+                        .font(.system(size: 9))
+                    Text(profile)
+                        .font(Typo.micro)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Palette.textTertiary)
+                .accessibilityLabel("設定檔：\(profile)")
+            }
+
+            if let badge = pullRequestChip {
+                HStack(spacing: 3) {
+                    Image(systemName: badge.bucket.systemImage)
+                        .font(.system(size: 9))
+                    Text(badge.label)
+                        .font(Typo.monoSmall)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(badge.bucket.tint)
+                .accessibilityLabel("已開啟 pull request \(badge.label)")
+            }
+
+            if !figures.isEmpty {
+                Text(figures.joined(separator: " · "))
+                    .font(Typo.micro)
+                    .foregroundStyle(Palette.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    /// The numbers the row shows: tokens, cost and the age, in that order.
+    ///
+    /// The desktop shares one slot between them, so several switched on read
+    /// as one number rather than as a widening gutter.
+    private var figures: [String] {
+        var parts: [String] = []
+        if fields.contains(.tokens) {
+            let total = item.session.totalTokens
+            if total > 0 {
+                parts.append(SessionFormat.tokens(total))
+            }
+        }
+        if fields.contains(.cost) {
+            let cost = item.session.cost
+            // Sub-cent spend rounds to "$0.00", which reads as a bug rather
+            // than as a cheap conversation — below a cent the row says
+            // nothing at all.
+            if cost >= 0.01 {
+                parts.append(SessionFormat.cost(cost))
+            }
+        }
+        if fields.contains(.updated) {
+            let age = SessionClock.age(for: item.date)
+            if !age.isEmpty {
+                parts.append(age)
+            }
+        }
+        return parts
+    }
+
+    /// The profile the row names.
+    ///
+    /// The default profile has no mark worth spending a row slot on — a chip
+    /// on every row that says "the normal one" is noise, so only named
+    /// profiles are shown.
+    private var profileTag: String? {
+        guard item.session.isDefaultProfile != true else { return nil }
+        let name = (item.session.profile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.lowercased() != "default" else { return nil }
+        return name
+    }
+
+    /// The pull request the row carries, when the field is switched on.
+    private var pullRequestChip: SessionPullRequestBadge? {
+        guard fields.contains(.pr) else { return nil }
+        if let pullRequestBadge {
+            return pullRequestBadge
+        }
+        guard let pullRequest else { return nil }
+        // A pull request recovered from a transcript carries no state, so it
+        // reads as unknown rather than as open.
+        return SessionPullRequestBadge(
+            number: pullRequest.number,
+            url: pullRequest.url,
+            bucket: .none,
+            title: nil
+        )
     }
 }
 

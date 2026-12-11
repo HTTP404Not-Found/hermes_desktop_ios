@@ -33,10 +33,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| E1 | 篩選／檢視選單整體 | filter-menu.tsx:256-452 | 兩條 chip 條 | 未補 |
-| E3 | 列顯示欄位可勾選 | filter-menu.tsx:138-145 | 固定 | 未補 |
-| E4 | 狀態篩選桶（needs-input／working／unread／draft／idle） | filter-menu.tsx:155-161 | 缺 3 桶 | 未補 |
-| E5 | PR 篩選 | filter-menu.tsx:147-153,357-369 | 只有標記 | 未補 |
+
 | E6 | 手動排序／置頂區拖曳 | filter-menu.tsx:135, sidebar/index.tsx:1676 | 無 | 未補 |
 | E7 | 置頂區獨立結構 | sidebar/index.tsx:1660-1679 | 只是篩選 chip | 未補 |
 | E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 無 | 未補 |
@@ -52,7 +49,7 @@
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
-通知與音效設定、工作樹、繼續上次對話與切換設定檔。
+通知與音效設定、工作樹、繼續上次對話與切換設定檔、篩選與顯示面板。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -419,3 +416,5 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 （`HermesGatewaySocket` 全文沒有 profile），所以切換後進行中的即時連線不會跟著換設定檔
 （手機端在切換時把目前對話收掉，那場對話屬於舊的設定檔），舊連線上尚未回來的核准／澄清
 提示仍可能抵達。
+
+**篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（執行中／未讀／草稿／閒置），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組仍是專案層級，資料夾與工作樹子節點還沒接上（C4 待補）。
