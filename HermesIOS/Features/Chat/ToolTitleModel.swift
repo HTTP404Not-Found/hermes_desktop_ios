@@ -10,9 +10,9 @@ enum ToolRowStatus: Equatable {
 }
 
 /// One known tool's icon and semantic titles. The titles are the desktop's
-/// assistant.tool.titles.<name>.done/pending strings (i18n/zh.ts:4735-4945)
-/// converted to traditional Chinese; the icons are the desktop's TOOL_META
-/// (fallback-model/index.ts:148) mapped to SF Symbols.
+/// official traditional strings: assistant.tool.titles.<name>.done/pending
+/// from i18n/zh-hant_assistant.ts (the zh-hant locale); the icons are the
+/// desktop's TOOL_META (fallback-model/index.ts:148) mapped to SF Symbols.
 struct ToolTitleSpec: Hashable {
     let symbol: String
     let done: String
@@ -31,17 +31,17 @@ enum ToolTitleModel {
         "browser_take_screenshot": .init(symbol: "photo", done: "已擷取截圖", pending: "正在擷取截圖"),
         "browser_type": .init(symbol: "globe", done: "已在頁面輸入", pending: "正在頁面輸入"),
         "clarify": .init(symbol: "questionmark.circle", done: "已提問", pending: "正在提問"),
-        "cronjob": .init(symbol: "clock", done: "Cron 任務", pending: "正在安排 Cron 任務"),
+        "cronjob": .init(symbol: "clock", done: "Cron 工作", pending: "正在安排 Cron 工作"),
         "edit_file": .init(symbol: "pencil", done: "已編輯檔案", pending: "正在編輯檔案"),
-        "execute_code": .init(symbol: "terminal", done: "已執行程式碼", pending: "正在撰寫指令碼"),
+        "execute_code": .init(symbol: "terminal", done: "已執行程式碼", pending: "正在撰寫腳本"),
         "image_generate": .init(symbol: "photo", done: "已生成圖片", pending: "正在生成圖片"),
         "list_files": .init(symbol: "folder", done: "已列出檔案", pending: "正在列出檔案"),
-        "memory": .init(symbol: "brain.head.profile", done: "已保存到記憶", pending: "正在保存到記憶"),
+        "memory": .init(symbol: "brain.head.profile", done: "已儲存至記憶", pending: "正在儲存至記憶"),
         "patch": .init(symbol: "pencil", done: "已修補檔案", pending: "正在修補檔案"),
         "read_file": .init(symbol: "doc", done: "已讀取檔案", pending: "正在讀取檔案"),
         "search_files": .init(symbol: "magnifyingglass", done: "已搜尋檔案", pending: "正在搜尋檔案"),
         "session_search_recall": .init(symbol: "magnifyingglass", done: "已搜尋工作階段歷史", pending: "正在搜尋工作階段歷史"),
-        "terminal": .init(symbol: "terminal", done: "已執行命令", pending: "正在執行命令"),
+        "terminal": .init(symbol: "terminal", done: "已執行指令", pending: "正在執行指令"),
         "todo": .init(symbol: "wrench.and.screwdriver", done: "已更新待辦", pending: "正在更新待辦"),
         "vision_analyze": .init(symbol: "eye", done: "已分析圖片", pending: "正在分析圖片"),
         "web_extract": .init(symbol: "globe", done: "已讀取網頁", pending: "正在讀取網頁"),

@@ -173,8 +173,10 @@ resume-exhausted-overlay.tsx 的兩條出路相同；輸入框被不透明覆蓋
 
 **工具列語意標題（2026-12-11，B3）**：新檔 `Features/Chat/ToolTitleModel.swift` — 23 個已知工具
 （TOOL_META 的圖示轉 SF Symbols：globe／questionmark.circle／clock／pencil／terminal／photo／
-folder／brain.head.profile／doc／magnifyingglass／eye／wrench.and.screwdriver）與 zh.ts
-assistant.tool.titles 的 done／pending 文案（簡轉繁，如「已讀取檔案」「正在讀取檔案」）。
+folder／brain.head.profile／doc／magnifyingglass／eye／wrench.and.screwdriver）與 zh-hant_assistant.ts
+assistant.tool.titles 的 done／pending 文案（官方繁體語系，如「已讀取檔案」「正在讀取檔案」；
+初版以 zh.ts 手動簡轉繁，本輪對齊官方字串：cronjob 工作、execute_code 腳本、memory 儲存至、
+terminal 指令）。
 ToolCallCard 改收 `output` 參數：標題＝語意標題（有結果或 succeeded 用 done 文案、否則
 pending），圖示＝工具自己的圖示（不再是狀態圖示），色號與標籤改依狀態推導（新增「提示」
 「警告」兩態：read_file 的「File not found」→提示、memory 失敗→警告、其餘失敗→失敗；
