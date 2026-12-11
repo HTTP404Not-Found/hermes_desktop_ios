@@ -147,7 +147,7 @@ enum ToolTitleModel {
         }
     }
 
-    private static func basename(_ path: String) -> String {
+    static func basename(_ path: String) -> String {
         // fileEditBasename: normalize separators, keep the last component.
         let normalized = path.replacingOccurrences(of: "\\", with: "/")
             .trimmingCharacters(in: .whitespaces)

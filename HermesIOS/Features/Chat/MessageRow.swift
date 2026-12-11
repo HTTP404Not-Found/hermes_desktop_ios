@@ -160,14 +160,7 @@ struct MessageRow: View {
                     }
                 }
 
-                ForEach(turn.toolCalls) { call in
-                    if !store.dismissedToolRows.contains(call.id) {
-                        ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
-                        if let result = turn.toolResults[call.id] {
-                            ToolResultView(result: result)
-                        }
-                    }
-                }
+                ToolCallFeed(turn: turn, accent: accent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -189,14 +182,7 @@ struct MessageRow: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(turn.toolCalls) { call in
-                    if !store.dismissedToolRows.contains(call.id) {
-                        ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
-                        if let result = turn.toolResults[call.id] {
-                            ToolResultView(result: result)
-                        }
-                    }
-                }
+                ToolCallFeed(turn: turn, accent: accent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

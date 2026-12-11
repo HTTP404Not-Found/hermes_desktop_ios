@@ -14,7 +14,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| B4 | 工具執行分組（run grouping） | tool/fallback.tsx:1099-1177 | 逐一渲染 | 未補 |
 | B6 | Sticky prompt clip | user-message.tsx:705-712 | 無 | 未補 |
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
 | B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
@@ -188,3 +187,19 @@ web_extract→url、search_files→query／pattern、list_files→path）。未�
 無 Core 變更→無契約例外。**未移植（已知差異）**：terminal「僅 exit code 1」的提示態
 （需要 exit-code 結果結構）、readFileLineLabel 的 content 行號解析分支。型別檢查
 0 errors／22 warnings。
+
+**工具執行分組（2026-12-11，B4）**：新檔 `Features/Chat/ToolRunGroup.swift` — 桌面版工具分組的
+鏡像：`splitRunItems`（卡片工具＝edit_file／patch／write_file＋clarify／delegate_task／
+image_generate／manage_catalog／manage_connections／set_theme／setup_beat，就地渲染；其餘按序
+拆成 run，空名當卡片），`summarizeToolRun` 鏡像（10 類固定次序 edit→explore→search→read→
+browse→interact→analyze→run→delegate→other，單項目標子句：指令首行、「查詢」、URL 主機、
+檔案basename，多項計數子句，live 時最近一個未完成呼叫的類別用現在時，失敗計數suffix 依
+zh-hant failedOne／failedMany），`ToolCallFeed` 取代 assistantTurn／toolTurn 兩處原有的
+ForEach（先排除隱藏列再分組），`ToolRunGroupView`＝摘要列（N 個步驟＋時長＋chevron，
+預設收合，live 顯 PulseBars、完成顯綠勾）展開後是原來的工具列。單一呼叫的 run 不加標頭
+（count>1 閘門）。**未移植（已知差異）**：桌面版摘要文案是英文字面量（CATEGORY_COPY 無
+i18n），iOS 版依 UI 文案要求建繁中類別文案、子句以「、」連接且無 lowerFirst；
+summarizeShellCommand 簡化為指令首行；live 單行 ticker 未移植（ToolActivityStrip 涵蓋
+即時旁白）；representedByApproval／recordView／showToolActivity 設定（display.tool_progress）
+／silent 工具（todo 桌面版 hoist 到面板）未移植；展開狀態是 app 工作階段的 @State
+（桌面版持久化到 store）。型別檢查 0 errors／22 warnings。
