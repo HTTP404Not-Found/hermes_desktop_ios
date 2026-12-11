@@ -35,7 +35,7 @@
 |---|---|---|---|---|
 
 
-| E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 無 | 未補 |
+| E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 已補（新對話表單：模型＋工作目錄；入口在輸入框、抽屜與對話清單） | 已補 |
 
 
 ## G 其他桌面版功能（2026-12-12 重新稽核新發現）
@@ -65,7 +65,7 @@
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
 通知與音效設定、工作樹、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
-YOLO 與自動封存。
+YOLO 與自動封存、新對話可挑模型與工作目錄。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -322,7 +322,7 @@ drain 立即取走而讀 `started`（gateway/session_contract.py:53-60），那�
 4001、`prompt.submit` 的 `queued:true` 回 status（忙碌時不帶 admission id、閒置時帶）且不建
 使用者列、`slash.exec` 回 output）；`scripts/probe-slash-queue.py` 五項全過（queued admission 帶
 admission id、忙碌時排入只回 status 不帶 id、steer 帶 generation、steer 缺 generation 被拒、
-usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；**忙碌送出的缺口已補（2026-12-12）**：回合進行中時輸入框多了一顆「排入佇列」按鈕（桌面版的 busy Send 也是這樣——busyAction 變成 queue，`busy-submit-state.ts:44-49`），鍵盤上的送出同樣會排入；訊息交給閘道器的持久 FIFO（`prompt.submit` 帶 `queued: true`），等這一輪結束後依序送出，輸入框留下「已排入佇列」的提示，佇列面板也會多出一列；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
+usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；**忙碌送出的缺口已補（2026-12-12）**：回合進行中時輸入框多了一顆「排入佇列」按鈕（桌面版的 busy Send 也是這樣——busyAction 變成 queue，`busy-submit-state.ts:44-49`），鍵盤上的送出同樣會排入；訊息交給閘道器的持久 FIFO（`prompt.submit` 帶 `queued: true`），等這一輪結束後依序送出，對話裡留下一則「已排入佇列」的提示，佇列面板也會多出一列；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
 
@@ -442,3 +442,5 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 **YOLO 與自動封存（2026-12-12，G1 全域／G6）**：桌面版的全域 YOLO 是狀態列上的閃電按鈕（Shift+點擊），底層寫的是閘道器共用設定裡的 `approvals.mode`（`lib/yolo-session.ts:41-56`、`gateway/session_tui_config.py:369-383`——二值：開＝`off`、關＝`manual`，不還原原本的模式），手機版把它放在安全性頁的「YOLO：自動核准」開關，走 `PUT /api/config`（閘道器深合併，並在 `approvals.mode` 變動時廣播 session info，`hermes_cli/web_routers/config_env.py:196-203`）；閘道器的設定記錄沒有 `approvals.mode` 時顯示 `EmptyStateView`（不會壞掉），載入用 `ProgressView`、失敗用 `InlineBanner`。**未補**：單場對話的 YOLO（`config.set` 的 `key: yolo`＋`session_id`，`lib/yolo-session.ts:16-33`、`gateway/session_busy_controls.py:137-166`）要靠聊天畫面的閃電按鈕，手機端還沒有。自動封存（`sessions.auto_archive`＋`sessions.auto_archive_days`，桌面版 `app/settings/auto-archive.ts:22,47,72`、閘道器預設 `hermes_cli/config_defaults.py:2226-2230`）在工作階段頁有「自動封存」分區：開關＋週期選擇器，週期是桌面版的 1／3／7／14／30／90 天、預設 3 天，兩個鍵分兩次 sparse patch 寫入（閘道器深合併，結果等同桌面版的一次 patch）。**與桌面版的差異**：桌面版另有「已封存的對話」清單頁，手機端只有設定端。
 
 **選項漂移（2026-12-12）**：桌面版的 `ENUM_OPTIONS`（`app/settings/constants.ts:233-256`）優先於後端 schema 的選項（`app/settings/config-field.tsx:146` 的 `enumOptions ?? schema.options`），手機端有兩處沒跟到：「對話模式」該是 `chained`／`gpt-live`（原本列的是後端從來沒有的舊模式），「情境引擎」該含 `compressor`（內建的壓縮摘要器，也是 `hermes_cli/config_defaults.py:1248` 的實際預設；後端 schema 只給 `default`／`custom`，`hermes_cli/web_server_config.py:146`）。兩處都改成桌面版的清單，並在選擇器上明確傳 `options:`。
+
+**新對話逐次指定模型與工作目錄（2026-12-12，E8）**：桌面版的新對話在送出第一句話之前就可以挑這場對話要用的模型與資料夾（側邊欄的簡化入口 `nav-items.tsx:19-24`、`simplified-new-session.tsx:165`；送出時 `session.create` 帶著它們，`session-create-request.ts:180-197`）。iOS：新檔 `Features/Chat/NewSessionOptions.swift`（模型表單＋工作目錄表單，空／讀取中／失敗三態齊備），入口接在輸入框的「新對話」、對話抽屜的「新對話」與對話清單選單的「新對話」；`HermesStore` 新增 `pendingWorkingDirectory` 與 `startNewSession(model:workingDirectory:)`，工作目錄以 `cwd`＋`cwd_explicit` 隨 `session.create` 送出（`gateway/session_policy.py:458-460`），模型以該場對話自己的 override 送出（`session-create-request.ts:135-139`：只有手動挑選才會 ride，預設來源的模型不得釘住新對話），兩者都不改設定檔的預設；閘道器拒絕該目錄時只重試一次，且不清掉記住的預設（逐場挑選不污染全域）。**已知差異**：桌面版的簡化入口還能挑「連線＋設定檔」，手機版的 profile 是全域開關（`HermesClient.setProfile` 走 `?profile=`），閘道器把 `session.create` 的 profile 視為連線隱含（`gateway/session_controls.py:115`）、websocket 連線也不帶 profile，做不出「只影響這一場」；桌面版會把挑選持久化成 app-global workspace（`store/session.ts:1887-1888`），手機端刻意只影響這一場；選資料夾用閘道器的檔案系統瀏覽（桌面版是主機原生資料夾對話框）；`reasoning_effort`／`fast`／`service_tier` 這三個 desktop create 會帶的欄位手機端沒做（沒有對應的逐場控制）。
