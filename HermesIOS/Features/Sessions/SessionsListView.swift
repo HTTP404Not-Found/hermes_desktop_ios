@@ -19,6 +19,10 @@ struct SessionsListView: View {
     // The filter and view preferences, shared with the other list surfaces.
     @State private var filters = SessionFilterStore.shared
     @State private var showFilterPanel = false
+    // The new conversation's own model and folder.
+    @State private var showNewSessionOptions = false
+    // Whether the options sheet ended with a conversation starting.
+    @State private var startedNewSession = false
     @State private var query = ""
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
@@ -112,6 +116,14 @@ struct SessionsListView: View {
                     onShowArchived: { applyArchived($0) },
                     onResetDefaults: { resetDefaults() }
                 )
+            }
+            .sheet(isPresented: $showNewSessionOptions, onDismiss: {
+                // The list hands the reader to the conversation it started.
+                if startedNewSession { router.selectedTab = .chat }
+                startedNewSession = false
+            }) {
+                NewSessionOptionsView(onStart: { startedNewSession = true })
+                    .presentationDetents([.large])
             }
             .sheet(item: $projectTarget) { session in
                 ProjectPickerSheet(
@@ -543,8 +555,7 @@ struct SessionsListView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
-                    store.startNewSession()
-                    router.selectedTab = .chat
+                    showNewSessionOptions = true
                 } label: {
                     Label("新對話", systemImage: "square.and.pencil")
                 }

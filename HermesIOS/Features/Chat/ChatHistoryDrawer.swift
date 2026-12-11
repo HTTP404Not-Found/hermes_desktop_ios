@@ -21,6 +21,11 @@ struct ChatHistoryDrawer: View {
     // The pull requests the gateway's git list answered.
     @State private var prBuckets = SessionPullRequestBucketStore()
     @State private var showFilterPanel = false
+    // The new conversation's own model and folder.
+    @State private var showNewSessionOptions = false
+    // Whether the options sheet ended with a conversation starting, so the
+    // drawer closes with it instead of on a cancel.
+    @State private var startedNewSession = false
 
     private var accent: Color { settings.accent.fill }
 
@@ -79,6 +84,15 @@ struct ChatHistoryDrawer: View {
                 onShowArchived: { applyArchived($0) },
                 onResetDefaults: { resetDefaults() }
             )
+            .sheet(isPresented: $showNewSessionOptions, onDismiss: {
+                // The drawer closes only when a conversation actually started;
+                // a cancel leaves the list as it was.
+                if startedNewSession { close() }
+                startedNewSession = false
+            }) {
+                NewSessionOptionsView(onStart: { startedNewSession = true })
+                    .presentationDetents([.large])
+            }
         }
     }
 
@@ -136,8 +150,7 @@ struct ChatHistoryDrawer: View {
 
     private var newSession: some View {
         Button {
-            store.startNewSession()
-            close()
+            showNewSessionOptions = true
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: "square.and.pencil")

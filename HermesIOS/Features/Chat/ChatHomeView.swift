@@ -7,6 +7,9 @@ struct ChatHomeView: View {
     @Environment(AppRouter.self) private var router
 
     @State private var showModelPicker = false
+    // The new conversation's own model and folder, the desktop's fresh-chat
+    // options (apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts:180-197).
+    @State private var showNewSessionOptions = false
     @State private var showPreview = false
     @State private var showStatus = false
     @State private var showApprovals = false
@@ -85,7 +88,7 @@ struct ChatHomeView: View {
                         },
                         onStop: { store.cancelStreaming() },
                         onDictate: {},
-                        onNewSession: { store.startNewSession() },
+                        onNewSession: { showNewSessionOptions = true },
                         slashEntries: slashEntries,
                         isSlashLoading: isSlashLoading
                     )
@@ -155,6 +158,10 @@ struct ChatHomeView: View {
                 ModelPickerSheet()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showNewSessionOptions) {
+                NewSessionOptionsView()
+                    .presentationDetents([.large])
             }
             .task { await local.configure(with: settings) }
             .alert("重新命名對話", isPresented: renameBinding) {

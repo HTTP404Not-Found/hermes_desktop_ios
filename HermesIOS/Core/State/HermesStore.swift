@@ -109,6 +109,18 @@ final class HermesStore {
     /// composer pick and `session.create` carries it as the new session's
     /// override; the phone does the same until the first turn creates one.
     var modelPickStash: ModelPick?
+    /// The folder ONE new conversation starts in.
+    ///
+    /// The desktop picks the folder in the composer before the first message
+    /// and ships it with the create
+    /// (apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts:183-186):
+    /// a deliberate pick rides as `cwd` plus `cwd_explicit`, so it outranks
+    /// the profile's own `terminal.cwd` for that conversation alone
+    /// (gateway/session_policy.py:458-460, :494-495). The phone's pick is the
+    /// same shape, and it is this conversation's own: the remembered default
+    /// (Core/Storage/SessionWorkspace) stays the fallback for every other new
+    /// chat and is never rewritten by it.
+    private(set) var pendingWorkingDirectory: String?
     /// Bumped when a bare `/model` should open the model picker — the state
     /// layer has no sheets, so the chat surface watches this and presents it.
     var modelPickerOpenRequest = 0
@@ -797,6 +809,11 @@ final class HermesStore {
         guard !isStreaming else { return }
         currentSessionID = nil
         runtimeSessionID = nil
+        // A conversation started without a folder pick starts where the
+        // remembered default points, the way the desktop's bare new chat
+        // starts detached from any workspace the user did not name
+        // (apps/desktop/src/store/session.ts:1956-1969).
+        pendingWorkingDirectory = nil
         // A fresh draft leaves the stranded-session wall behind.
         resumeExhaustedSessionID = nil
         dismissedToolRows = []
@@ -824,6 +841,35 @@ final class HermesStore {
         guard !isStreaming else { return }
         SessionWorkspace.remember(cwd, server: activeBaseURL?.absoluteString)
         startNewSession()
+    }
+
+    /// Start a fresh conversation with the model and the folder picked for it.
+    ///
+    /// The desktop's fresh chat names both before the first message — the
+    /// folder in the composer's workspace pill
+    /// (apps/desktop/src/app/chat/composer/controls.tsx:339-346) and the model
+    /// in the composer's model pill — and ships them with the create
+    /// (apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts:180-197).
+    ///
+    /// Both picks belong to this conversation alone. The model rides the
+    /// create as the session's own override, exactly like the composer's
+    /// manual pick (session-create-request.ts:137-139, :155-164), so the
+    /// profile's own model default is left alone; the folder rides it as an
+    /// explicit cwd, so the profile's configured `terminal.cwd` is left alone
+    /// too (gateway/session_policy.py:458-460, :494-495).
+    func startNewSession(model: ModelPick?, workingDirectory: String?) {
+        guard !isStreaming else { return }
+        startNewSession()
+        if let model, !model.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // The chat page's model picker paints the pick the same way
+            // (HermesStore.switchModel): the toolbar shows it, and with no
+            // live session to switch it waits for the create to carry it.
+            selectedModelID = model.model
+            selectedModelProvider = model.provider
+            modelPickStash = model
+        }
+        let cwd = (workingDirectory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingWorkingDirectory = cwd.isEmpty ? nil : cwd
     }
 
     // MARK: - Attachments
@@ -1094,7 +1140,20 @@ final class HermesStore {
             await runSlash(command)
             return
         }
-        guard (!trimmed.isEmpty || !images.isEmpty || !files.isEmpty), !isStreaming else { return }
+        guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return }
+
+        if isStreaming {
+            // The turn is running: the desktop queues the message instead of
+            // dropping it — the busy Send becomes a queue action whenever the
+            // composer holds a payload
+            // (apps/desktop/src/app/chat/composer/busy-submit-state.ts:44-49) —
+            // and for a gateway-owned session the queue is the owner's durable
+            // FIFO, the same `prompt.submit {queued: true}` the CLI's `/queue`
+            // uses (apps/desktop/src/app/chat/composer/hooks/use-composer-queue.ts:452-470,
+            // hermes_cli/gateway_queue.py:1-13).
+            await queueBusyPrompt(text: trimmed, images: images, files: files)
+            return
+        }
 
         // An attachment with no words still has to say something: that row is
         // what titles the conversation.
@@ -1295,7 +1354,13 @@ final class HermesStore {
         // create as `cwd`, marked explicit so it outranks the profile own
         // terminal.cwd. An empty memory sends nothing and the gateway keeps
         // its own default.
-        let workspace = SessionWorkspace.remembered(server: activeBaseURL?.absoluteString)
+        //
+        // A folder picked for THIS conversation wins over the remembered
+        // default; the remembered one stays the fallback for every other new
+        // chat and is never rewritten by the pick.
+        let remembered = SessionWorkspace.remembered(server: activeBaseURL?.absoluteString)
+        let picked = (pendingWorkingDirectory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = picked.isEmpty ? remembered : picked
         if !workspace.isEmpty {
             createParams["cwd"] = .string(workspace)
             createParams["cwd_explicit"] = .bool(true)
@@ -1303,6 +1368,7 @@ final class HermesStore {
         let created: HermesValue
         do {
             created = try await socket.call("session.create", params: createParams)
+            pendingWorkingDirectory = nil
         } catch let failure {
             // A folder that was deleted or renamed makes the gateway refuse the
             // create (the cwd has to be an absolute path to a directory that
@@ -1310,6 +1376,9 @@ final class HermesStore {
             // phone tries again without it, and blames the folder only when
             // that second attempt is the one that works.
             guard !workspace.isEmpty, Self.isServerRefusal(failure) else { throw failure }
+            // The folder this conversation asked for is refused; it cannot
+            // ride the retry either.
+            pendingWorkingDirectory = nil
             createParams.removeValue(forKey: "cwd")
             createParams.removeValue(forKey: "cwd_explicit")
             do {
@@ -1317,8 +1386,16 @@ final class HermesStore {
             } catch {
                 throw failure
             }
-            SessionWorkspace.remember("", server: activeBaseURL?.absoluteString)
-            lastError = "預設工作目錄 \(workspace) 已經不存在，已改用閘道器自己的預設工作目錄。"
+            if picked.isEmpty {
+                // The remembered default is what the gateway refused, so it
+                // is forgotten — the next new chat must not hit the same wall.
+                SessionWorkspace.remember("", server: activeBaseURL?.absoluteString)
+                lastError = "預設工作目錄 \(workspace) 已經不存在，已改用閘道器自己的預設工作目錄。"
+            } else {
+                // The pick belonged to this one conversation; the remembered
+                // default is untouched.
+                lastError = "工作目錄 \(workspace) 不存在或不是絕對路徑，已改用閘道器自己的預設工作目錄。"
+            }
         }
         guard let fields = created.object,
               let runtime = fields["session_id"]?.string, !runtime.isEmpty,
@@ -1772,12 +1849,25 @@ final class HermesStore {
 
     func loadModelInfo() async {
         modelInfo = try? await client.modelInfo()
-        if let options = try? await client.modelOptions() {
+        _ = await loadModelProviders()
+    }
+
+    /// The gateway's model list, with the failure the settings page does not
+    /// need but a sheet that shows an empty state and an error state does.
+    ///
+    /// `loadModelInfo` swallows the failure — the settings page only needs
+    /// the list to be there — so the two answers cannot be told apart there.
+    func loadModelProviders() async -> String? {
+        do {
+            let options = try await client.modelOptions()
             modelProviders = options.providers ?? []
             if selectedModelID == nil {
                 selectedModelID = options.model
                 selectedModelProvider = options.provider
             }
+            return nil
+        } catch {
+            return Self.describe(error)
         }
     }
 
@@ -2158,11 +2248,125 @@ extension HermesStore {
                 "text": .string(text),
                 "queued": .bool(true),
             ])
-            guard let admission = result.object?["admission_id"]?.string, !admission.isEmpty else { return false }
-            queuedPrompts.append(text)
+            let receipt = Self.readQueueReceipt(result)
+            guard receipt.admitted else { return false }
+            // Only a row the gateway calls queued belongs in the mirror: a
+            // prompt admitted while the session was idle runs at once and
+            // must not stay in the queue panel.
+            if receipt.queued { queuedPrompts.append(text) }
             return true
         } catch {
             return false
+        }
+    }
+
+    /// What the gateway's queued submit answered.
+    ///
+    /// The receipt is the answer, and it has two shapes: a gateway that owns
+    /// the session queues the row in place and answers `status: "queued"`
+    /// (tui_gateway/session_auto_continue.py:400-455), while a row forwarded
+    /// to the owning gateway carries the admission id
+    /// (tui_gateway/methods_prompt.py:778). An idle session admits the
+    /// prompt at once — that receipt reads `started` with its admission id
+    /// (gateway/session_contract.py:53-60) — and that one is not queued.
+    private static func readQueueReceipt(_ result: HermesValue) -> (admitted: Bool, queued: Bool) {
+        let status = result.object?["status"]?.string ?? ""
+        let admission = result.object?["admission_id"]?.string ?? ""
+        if status == "queued" { return (true, true) }
+        if !admission.isEmpty { return (true, status != "started") }
+        return (false, false)
+    }
+
+    /// Hand a message to the gateway's queue while a turn is running.
+    ///
+    /// The gateway owns the queue: it holds the message until the running
+    /// turn ends and then runs it once, in FIFO order. The phone keeps a
+    /// mirror of what it queued so the composer can show the list.
+    private func queueBusyPrompt(text: String, images: [PendingImage], files: [String]) async {
+        guard let sessionID = await runtimeIDForSessionCall() else {
+            slashNote("這個對話還沒有開始，訊息沒有排進佇列。")
+            return
+        }
+        do {
+            // The attachments go up first: the gateway claims the session's
+            // attached images into the queued envelope
+            // (tui_gateway/session_auto_continue.py:415-420).
+            for image in images {
+                _ = try await socket.call(
+                    "image.attach_bytes",
+                    params: [
+                        "session_id": .string(sessionID),
+                        "content_base64": .string(image.jpegData.base64EncodedString()),
+                        "filename": .string(image.filename),
+                    ]
+                )
+            }
+            var prompt = text
+            for path in files {
+                let result = try await socket.call(
+                    "file.attach",
+                    params: ["session_id": .string(sessionID), "path": .string(path)]
+                )
+                if let reference = result.object?["ref_text"]?.string, !reference.isEmpty {
+                    prompt += prompt.isEmpty ? reference : " " + reference
+                }
+            }
+            let result = try await socket.call("prompt.submit", params: [
+                "session_id": .string(sessionID),
+                "text": .string(prompt),
+                "queued": .bool(true),
+            ])
+            let receipt = Self.readQueueReceipt(result)
+            guard receipt.admitted else {
+                slashNote("無法將訊息排入佇列")
+                return
+            }
+            pendingImages.removeAll { images.contains($0) }
+            pendingFiles.removeAll { files.contains($0) }
+            draft = ""
+            if receipt.queued {
+                queuedPrompts.append(prompt)
+                slashNote("已排入佇列：「\(Self.slashPreview(prompt))」")
+            } else {
+                // The turn ended between the tap and the submit, so the
+                // gateway ran the message right away: nothing is queued and
+                // the reply comes back as a turn of its own.
+                await adoptRunningTurn()
+            }
+        } catch {
+            slashNote("無法將訊息排入佇列")
+        }
+    }
+
+    /// Follow a turn the gateway started on its own.
+    ///
+    /// The busy queue races the end of the running turn: the gateway may
+    /// answer a queued submit by running the message right away
+    /// (tui_gateway/methods_prompt.py:1011 answers "streaming"). The phone
+    /// did not start that turn, so it attaches to it here — the same tail the
+    /// normal path runs after its own submit.
+    private func adoptRunningTurn() async {
+        let assistant = HermesTurn(id: UUID().uuidString, role: .assistant)
+        turns.append(assistant)
+        isStreaming = true
+        activeToolCalls = []
+        let events = await socket.events()
+        let consumer = Task { [weak self] in
+            guard let self else { return }
+            for await event in events {
+                self.apply(event, turnID: assistant.id)
+                if case .completed = event { break }
+            }
+        }
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            await withTaskCancellationHandler {
+                await consumer.value
+            } onCancel: {
+                consumer.cancel()
+            }
+            self.finishTurn(turnID: assistant.id)
+            await self.fillTurnFromTranscript(turnID: assistant.id)
         }
     }
 
