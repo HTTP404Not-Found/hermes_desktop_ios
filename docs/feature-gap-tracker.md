@@ -47,13 +47,10 @@
 | E10 | 匯出會話在列表長按 | session-actions-menu.tsx:660-664 | 只在資訊頁 | 未補 |
 | E11 | 切換目前設定檔 | sidebar/profile-switcher.tsx | 只有清單範圍 | 未補 |
 
-## F slash 指令未移植項
+## F slash 指令未移植項（2026-12-11 全數已補）
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| F1 | `/steer` 引導執行中的回合 | slash-session-commands.ts:356-397、session.steer RPC | 未移植，送出後當提示詞 | 未補 |
-| F2 | `/queue` 排入下一回合 | slash-session-commands.ts:399-414、composer-queue | 未移植 | 未補 |
-| F3 | `/usage` 用量報告 | gateway_chat_commands.py:153-172（slash.exec + last-turn receipt） | 未移植 | 未補 |
 
 ## 已補（不要重做）
 
@@ -295,3 +292,25 @@ approvals.mode 沿用桌面版 ENUM_OPTIONS（manual／smart／off，schema 宣�
 `scripts/probe-session-cwd.py` 驗過：壞 cwd 被拒（4001 invalid_params）、好 cwd 與無 cwd 都
 成功。**已知呈現差異**：桌面版的主機資料夾選擇器在 iOS 改用閘道器自己的目錄瀏覽；「封存與
 保留」在 iOS 已有（對話清單可切到已封存範圍），不另設子頁。
+
+**slash 指令：引導、排入與用量報告（2026-12-11，F1／F2／F3）**：桌面版的 `/steer` 導正進行中
+的回合（`session.steer`，runtime id＋整數 `execution_generation`，
+gateway/session_busy_controls.py:193-234；桌面版協定層注入 generation，
+canonical-protocol.ts:425-431），`/queue` 把訊息放進 owner 的持久 FIFO（`prompt.submit` 帶
+`queued: true`，hermes_cli/gateway_queue.py:1-13——Ink 與 Desktop 排入忙碌輸入的同一路徑），
+`/usage` 顯示 owner 的用量報告（`slash.exec` command "usage"，回應
+`{"type": "exec", "output": …}`，gateway/session_commands.py:481）。手機版以前把三個都當普通
+提示詞送出。現在 `HermesStore.runSlash` 本地分派：引導接受時顯官方 zh-hant 文案
+（steerQueued／steerNoActiveTurn／steerRejected，zh-hant_session_commands.ts），沒有進行中
+回合或遭拒時改走排入路徑；`/queue` 的成功以收據的 `admission_id` 為準、不看 status（閒置時
+admitted 的收據會被 drain 立即取走而讀 `started`，session_contract.py:53-60；經典 CLI 的
+submit_queued 讀同一個鍵），手機只保留鏡像 `queuedPrompts` 供計數（裸 `/queue` 顯「N 則排隊
+訊息」），回合結束時鏡像移出頭一筆；`/usage` 原樣顯示閘道器的 `output`。提示文字以 50 字
+截斷（桌面版 PREVIEW_CHARS）。假閘道器加上同一條線路（`session.steer` 缺整數 generation 回
+4001、`prompt.submit` 的 `queued:true` 回 status＋admission_id 且不建使用者列、`slash.exec`
+回 output）；`scripts/probe-slash-queue.py` 四項全過（queued admission 帶 admission id、
+steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**未移植（已知差異）**：桌面版
+的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版只有文字提示與計數；
+桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
+是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
+warnings。

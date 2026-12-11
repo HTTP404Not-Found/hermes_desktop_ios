@@ -49,6 +49,11 @@
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；
    跨設定檔的對話清單則需要統一清單端點（`/api/profiles/sessions`），而清單本身住在 `HermesStore`。
+   **例外（2026-12-11，第十處）**：F1／F2／F3 觸及 `Core/State/HermesStore.swift`：加入佇列鏡像
+   `queuedPrompts`、三個 slash 實作 `steerTurn`／`steerRunningTurn`／`queueTurn`／`queuePrompt`／
+   `showUsageReport`／`runtimeIDForSessionCall`（見規則 15）、`runSlash` 的三個 case、`finishTurn`
+   對鏡像頭一筆的移出，以及 `slashHelp` 的文案。slash 分派、排隊訊息的線路狀態與回合結束的
+   掛鉤都住在 store，沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
@@ -56,7 +61,7 @@
 7. 設計語言必須沿用 Hermes Portal 的視覺（見 `docs/inventory/`），但**版面與互動要符合 iOS 直覺**：
    底部 Tab、導覽列右上的 `+`、左滑動作、長按選單、sheet 取代桌面彈出視窗。
 8. 每個 `View` 都要能在 iPhone 與 iPad 上正常運作（`NavigationStack` + `.navigationTitle`）。
-9. **session 的兩種 id 與 slash 寫入的圍欄**（2026-12-07）。閘道器對同一個對話有兩個 id：stored key（HermesStore.currentSessionID；REST 端點與 session.resume 的位址）與 runtime id（runtimeSessionID；每個 session-scoped RPC 的位址），兩者永不相同、帶錯回 4001。所以 REST 讀取與 session.resume 用 stored key，session-scoped 寫入（session.mutate）用 runtime id；runtime id 要從 session.resume 的回應取，因為剛開啟、還沒跑過一輪的對話 runtimeSessionID 仍是 nil。session.mutate 是帶身分的圍欄寫入：rename 是唯一免 expected_generation 的操作（閘道器 _METADATA），其餘（rewind／branch／compress／model）一律要，缺 request_id＋expected_revision 回 409。輸入框的 slash 指令（/stop /new /title /undo /retry /compress /branch /model /help）由 HermesStore.runSlash 本地分派，對齊閘道器 gateway_chat_commands.py 的 VIEW_ROUTES；其餘指令（技能、目標、/steer /queue /usage）不在表內，送出後由閘道器或模型處理。
+9. **session 的兩種 id 與 slash 寫入的圍欄**（2026-12-07）。閘道器對同一個對話有兩個 id：stored key（HermesStore.currentSessionID；REST 端點與 session.resume 的位址）與 runtime id（runtimeSessionID；每個 session-scoped RPC 的位址），兩者永不相同、帶錯回 4001。所以 REST 讀取與 session.resume 用 stored key，session-scoped 寫入（session.mutate）用 runtime id；runtime id 要從 session.resume 的回應取，因為剛開啟、還沒跑過一輪的對話 runtimeSessionID 仍是 nil。session.mutate 是帶身分的圍欄寫入：rename 是唯一免 expected_generation 的操作（閘道器 _METADATA），其餘（rewind／branch／compress／model）一律要，缺 request_id＋expected_revision 回 409。輸入框的 slash 指令（/stop /new /title /undo /retry /compress /branch /model /help）由 HermesStore.runSlash 本地分派，對齊閘道器 gateway_chat_commands.py 的 VIEW_ROUTES；其餘指令（技能、目標）不在表內，送出後由閘道器或模型處理；`/steer`、`/queue` 與 `/usage` 於 2026-12-11 加入本地表（見規則 15）。
 10. **訊息層操作的定位與 durable rowID**（2026-12-10）。編輯重送、重生成與從訊息分支都走圍欄 `session.mutate`：
     編輯與重生成是 `rewind`（payload `target_message_id`）＋普通 `prompt.submit` 重送，對應桌面版
     `splitRewindSubmit`（canonical-protocol.ts）；從訊息分支是 `branch`（payload `through_message_id`），
@@ -108,6 +113,24 @@
     （web_models.py:136-154、web_routers/models.py:401-452）。**未移植（已知差異）**：
     `--once`／`--reasoning`／`--global` flag、MoA／secondary 的 `--session` scope、
     `session.info` 事件的 model 重解析。
+15. **/steer、/queue 與 /usage 的線路**（2026-12-11）。`/steer <提示>` 導正進行中的回合：
+    `session.steer`（gateway/session_busy_controls.py:193-234）用 **runtime id**，參數是
+    `session_id`／`text`／`execution_generation` 的精確集合——generation 必須是整數
+    （`type(...) is not int` 回 4001），桌面版的協定層同樣注入它
+    （canonical-protocol.ts:425-431）。`status=="queued"` 是接受（文字已 latch），`rejected`
+    是回合先結束。接受顯官方 zh-hant 的 steerQueued；沒有進行中回合或遭拒→改走排入路徑，
+    顯 steerNoActiveTurn／steerRejected（zh-hant_session_commands.ts；桌面版
+    slash-session-commands.ts 的 steer 分支）。`/queue <提示>` 進 owner 的持久 FIFO：
+    `prompt.submit` 帶 `queued: true`（hermes_cli/gateway_queue.py:1-13——Ink 與 Desktop 排入
+    忙碌輸入的同一路徑；owner 在 accept 時提交，目前在回合之後依 FIFO 跑一次）。回應是
+    admission 收據，**成功以 `admission_id` 為準、不看 status**——忙碌時排入的收據讀
+    `queued`，閒置時 admitted 的會被 drain 立即取走而讀 `started`
+    （session_contract.py:53-60；經典 CLI 的 submit_queued 讀同一個鍵）。手機只保留鏡像
+    `queuedPrompts` 供計數（裸 `/queue` 顯「N 則排隊訊息」），回合結束時鏡像移出頭一筆。
+    `/usage` 走 `slash.exec`（command "usage"；回應是 `{"type": "exec", "output": …}`，
+    gateway/session_commands.py:481），原樣顯示 `output`。session-scoped 呼叫
+    （`prompt.submit`、`slash.exec`）一律用 runtime id（`runtimeIDForSessionCall`，必要時
+    resume）。提示文字以 50 字截斷加「…」（桌面版 PREVIEW_CHARS）。
 
 ---
 

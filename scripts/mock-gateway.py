@@ -139,6 +139,9 @@ STATE = {
     # The subagent runs the mock announced, keyed by session: the roster RPC
     # reports them so the app's poll does not drop the live ones.
     "subagents": {},
+    # Prompts the owner queued for the next turn, by session: the gateway's
+    # own FIFO, which the composer queue feeds.
+    "queued_prompts": {},
     "sessions": [
         make_session(
             "sess-ios-port",
@@ -2905,6 +2908,10 @@ CONTRACT_PARAMS = {
     "subagent.tail": {"session_id", "subagent_id"},
     "subagent.steer": {"session_id", "subagent_id", "text"},
     "subagent.interrupt": {"session_id", "subagent_id"},
+    # The steer the composer sends into a running turn, and the owner's own
+    # usage report: the desktop asks for both through these two RPCs.
+    "session.steer": {"session_id", "text", "execution_generation"},
+    "slash.exec": {"session_id", "command"},
 }
 
 #: The extensions the gateway stages an image under; anything else is refused.
@@ -3521,6 +3528,45 @@ class SocketSession:
         elif method == "subagent.steer":
             # A steer is queued, not applied at once.
             self.result(request_id, {"status": "queued"})
+        elif method == "session.steer":
+            # The steer into a running turn. The gateway refuses one without the
+            # execution generation of the turn it corrects
+            # (gateway/session_busy_controls.py).
+            generation = params.get("execution_generation")
+            if not isinstance(generation, int):
+                self.error(request_id, 4001, "invalid_params")
+                return
+            self.result(request_id, {
+                "status": "queued",
+                "text": params.get("text") or "",
+                "execution_generation": generation,
+            })
+        elif method == "slash.exec":
+            # The owner's usage report: the last turn's model, tokens and cost
+            # (hermes_cli/gateway_chat_commands.py, the /usage command).
+            command = (params.get("command") or "").strip().lower()
+            if command != "usage":
+                self.error(request_id, 4001, "unknown command")
+                return
+            stored = self.live_session(request_id, method, params)
+            if stored is None:
+                return
+            with LOCK:
+                row = find_session(stored) or {}
+            input_tokens = int(row.get("input_tokens") or 0)
+            output_tokens = int(row.get("output_tokens") or 0)
+            cost = row.get("actual_cost_usd")
+            lines = [
+                "Last turn:",
+                f"  Model: {row.get('model') or 'claude-sonnet-4-5'}",
+                f"  Input tokens: {input_tokens:,}",
+                f"  Output tokens: {output_tokens:,}",
+                f"  Total tokens: {input_tokens + output_tokens:,}",
+                f"  API calls: {int(row.get('tool_call_count') or 0):,}",
+            ]
+            if isinstance(cost, (int, float)):
+                lines.append(f"  Cost: ${cost:.4f}")
+            self.result(request_id, {"output": "\n".join(lines)})
         elif method == "subagent.interrupt":
             self.result(request_id, {"found": True})
         elif method == "session.worktrees":
@@ -3557,6 +3603,15 @@ class SocketSession:
             if stored is None:
                 return
             text = params.get("text") or ""
+            # A queued admission waits in the owner's FIFO: it is no user row
+            # and starts no turn — the gateway runs it when the turn ends.
+            if params.get("queued") is True:
+                with LOCK:
+                    STATE["queued_prompts"].setdefault(stored, []).append(text)
+                # The receipt carries the admission id — that, never the
+                # status, is what a client reads back (gateway_queue.py).
+                self.result(request_id, {"status": "queued", "admission_id": f"adm-{uuid.uuid4().hex}"})
+                return
             with LOCK:
                 if find_session(stored) is None:
                     override = STATE["create_model_overrides"].pop(stored, None)

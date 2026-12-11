@@ -116,6 +116,12 @@ final class HermesStore {
     var pendingImages: [PendingImage] = []
     /// Workspace files the user attached to the next message.
     var pendingFiles: [String] = []
+    /// The prompts this phone handed the gateway's queue, oldest first.
+    ///
+    /// The gateway owns the FIFO (a queued admission on `prompt.submit`,
+    /// submit.ts); the phone keeps the list so the count and the next prompt
+    /// can be read back.
+    private(set) var queuedPrompts: [String] = []
     /// The conversation whose resume ran out of retries, if one did.
     ///
     /// The desktop latches the same state in the core
@@ -1120,6 +1126,9 @@ final class HermesStore {
         if let index = turns.firstIndex(where: { $0.id == turnID }) {
             turns[index].isStreaming = false
         }
+        // The gateway takes one queued prompt when the turn ends, so the
+        // mirror follows it out.
+        if !queuedPrompts.isEmpty { queuedPrompts.removeFirst() }
     }
 
     func cancelStreaming() {
@@ -1701,6 +1710,15 @@ extension HermesStore {
             // session, no provider in the syntax — the gateway resolves it.
             await switchModel(provider: nil, model: name)
 
+        case .steer(let text):
+            await steerTurn(text)
+
+        case .queue(let text):
+            await queueTurn(text)
+
+        case .usage:
+            await showUsageReport()
+
         case .help:
             slashNote(Self.slashHelp)
         }
@@ -1710,8 +1728,154 @@ extension HermesStore {
     static let slashHelp = """
     手機自己執行的指令：/stop 停止、/new 開新對話、/title 名稱、/undo [N] 撤銷、
     /retry 重試上一回合、/compress [--preview] [here N] 壓縮脈絡、/branch 分支、
-    /model [模型名稱]（不帶名稱時開啟模型選單）、/help。其餘指令由閘道器或模型處理，直接送出即可。
+    /model [模型名稱]（不帶名稱時開啟模型選單）、/steer <提示> 引導進行中的回合、
+    /queue <提示> 排入下一回合、/usage 用量報告、/help。其餘指令由閘道器或模型處理，
+    直接送出即可。
     """
+
+    /// Steer the running turn.
+    ///
+    /// The desktop steers a busy session with `session.steer` and keeps the
+    /// words for the next turn when there is no turn to steer — the gateway
+    /// answers `rejected` when the turn ended before the steer landed.
+    private func steerTurn(_ text: String?) async {
+        guard let text, !text.isEmpty else {
+            slashNote("用法：/steer <提示>")
+            return
+        }
+        let preview = Self.slashPreview(text)
+        // The steer reaches the running turn and addresses the runtime id: the
+        // stored key is refused with 4001. The gateway also wants the execution
+        // generation of the turn it corrects.
+        if isStreaming, let sessionID = runtimeSessionID,
+           let generation = executionGenerations[sessionID],
+           await steerRunningTurn(sessionID: sessionID, generation: generation, text: text) {
+            slashNote("引導已排入佇列 — 將在下一次工具呼叫後送達：「\(preview)」")
+            return
+        }
+        guard let sessionID = await runtimeIDForSessionCall() else {
+            slashNote("這個對話還沒有開始，先送一則訊息再引導。")
+            return
+        }
+        guard await queuePrompt(text, sessionID: sessionID) else {
+            slashNote("無法將訊息排入佇列")
+            return
+        }
+        // A running turn that could not be steered lost the race with its own
+        // end; the words wait for the next turn either way.
+        if isStreaming {
+            slashNote("引導遭拒 — 沒有進行中的回合，已排入下一回合")
+        } else {
+            slashNote("目前沒有進行中的回合 — 已排入下一回合：「\(preview)」")
+        }
+    }
+
+    /// Hand a steer to the running turn.
+    ///
+    /// `session.steer` (gateway/session_busy_controls.py) answers `queued`
+    /// when the agent latched the text and `rejected` when the turn ended
+    /// before it landed.
+    private func steerRunningTurn(sessionID: String, generation: Int, text: String) async -> Bool {
+        do {
+            let result = try await socket.call("session.steer", params: [
+                "session_id": .string(sessionID),
+                "text": .string(text),
+                "execution_generation": .number(Double(generation)),
+            ])
+            return result.object?["status"]?.string == "queued"
+        } catch {
+            return false
+        }
+    }
+
+    /// Queue a prompt for the next turn.
+    ///
+    /// The desktop's composer queue for a canonical session is the owner's
+    /// durable FIFO: a queued admission on `prompt.submit`, which the gateway
+    /// runs when the current turn ends.
+    private func queueTurn(_ text: String?) async {
+        guard let text, !text.isEmpty else {
+            slashNote("\(queuedPrompts.count) 則排隊訊息")
+            return
+        }
+        guard let sessionID = await runtimeIDForSessionCall() else {
+            slashNote("這個對話還沒有開始，先送一則訊息再排入佇列。")
+            return
+        }
+        guard await queuePrompt(text, sessionID: sessionID) else {
+            slashNote("無法將訊息排入佇列")
+            return
+        }
+        slashNote("已排入佇列：「\(Self.slashPreview(text))」")
+    }
+
+    /// Hand a prompt to the gateway's queue.
+    ///
+    /// The answer is the admission receipt: success is the admission id, never
+    /// the status — a receipt queued while busy reads `queued`, one admitted
+    /// while idle is scheduled at once and reads `started` (the classic CLI
+    /// reads the same key, hermes_cli/gateway_queue.py submit_queued).
+    @discardableResult
+    private func queuePrompt(_ text: String, sessionID: String) async -> Bool {
+        do {
+            let result = try await socket.call("prompt.submit", params: [
+                "session_id": .string(sessionID),
+                "text": .string(text),
+                "queued": .bool(true),
+            ])
+            guard let admission = result.object?["admission_id"]?.string, !admission.isEmpty else { return false }
+            queuedPrompts.append(text)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// The gateway's usage report for the last turn.
+    ///
+    /// The desktop sends `/usage` through `slash.exec` and renders what the
+    /// gateway answers — the owner's own report, the same one the CLI shows.
+    private func showUsageReport() async {
+        guard let sessionID = await runtimeIDForSessionCall() else {
+            slashNote("這個對話還沒有開始，先送一則訊息再看用量。")
+            return
+        }
+        do {
+            let result = try await socket.call("slash.exec", params: [
+                "session_id": .string(sessionID),
+                "command": .string("usage"),
+            ])
+            let output = result.object?["output"]?.string ?? ""
+            slashNote(output.isEmpty ? "/usage：沒有輸出" : output)
+        } catch {
+            slashNote("無法取得用量報告：\(Self.describe(error))")
+        }
+    }
+
+    /// The runtime id for a session-scoped call.
+    ///
+    /// `prompt.submit` and `slash.exec` address the runtime id; the stored key
+    /// is refused with 4001. A conversation that has not run yet still has one
+    /// — attaching to it resumes the session.
+    private func runtimeIDForSessionCall() async -> String? {
+        if let runtimeSessionID { return runtimeSessionID }
+        guard let stored = currentSessionID else { return nil }
+        do {
+            let runtime = try await attach(storedSessionID: stored)
+            runtimeSessionID = runtime
+            return runtime
+        } catch {
+            return nil
+        }
+    }
+
+    /// The clipped text a queue or steer notice shows.
+    ///
+    /// The desktop clips it to fifty characters (slash-session-commands.ts).
+    static func slashPreview(_ text: String) -> String {
+        let limit = 50
+        return text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
 
     /// The live session id, or the stored one when nothing has run yet.
     private var liveSessionID: String? { runtimeSessionID ?? currentSessionID }

@@ -60,10 +60,10 @@ struct SessionMutationIdentity: Hashable {
 /// branch and `/model` a switch. Typed into the composer they are operations,
 /// not text — sending them as a prompt only feeds "/undo" to the model.
 ///
-/// Commands the desktop also runs but the phone does not yet (`/steer`,
-/// `/queue`, `/usage`) are not parsed here, so they fall through to the
-/// gateway or the model unchanged. The bare `/model` IS parsed — it opens
-/// the model picker, the way the desktop's does.
+/// `/steer`, `/queue` and `/usage` are parsed as well: the first two are
+/// operations on the running turn and on the owner's queue, the third is the
+/// gateway's own usage report. The bare `/model` IS parsed — it opens the
+/// model picker, the way the desktop's does.
 enum SlashCommand: Equatable {
     /// Stop the running turn.
     case stop
@@ -82,6 +82,12 @@ enum SlashCommand: Equatable {
     case branch
     /// Switch this conversation's model; an empty name opens the model picker.
     case model(name: String)
+    /// Steer the running turn; nil asks for the usage hint.
+    case steer(String?)
+    /// Queue a prompt for the next turn; nil reports the queue's size.
+    case queue(String?)
+    /// The last turn's usage report.
+    case usage
     /// What the phone can do, without asking the agent.
     case help
 
@@ -123,6 +129,12 @@ enum SlashCommand: Equatable {
             // picker to open from here, so it names the setting instead of
             // handing "/model" to the model.
             return .model(name: rest)
+        case "steer":
+            return .steer(rest.isEmpty ? nil : rest)
+        case "queue":
+            return .queue(rest.isEmpty ? nil : rest)
+        case "usage":
+            return .usage
         case "help":
             return .help
         default:
