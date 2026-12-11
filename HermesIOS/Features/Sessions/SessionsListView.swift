@@ -23,6 +23,8 @@ struct SessionsListView: View {
     @State private var renameDraft = ""
     @State private var deleteTarget: SessionInfo?
     @State private var projectTarget: SessionInfo?
+    // The worktree action a project lane's menu opened.
+    @State private var worktreeTarget: WorktreeActionTarget?
     @State private var showImport = false
     @State private var notice: String?
     @State private var collapse = SessionGroupCollapse.shared
@@ -87,6 +89,22 @@ struct SessionsListView: View {
                         }
                     }
                 )
+            }
+            .sheet(item: $worktreeTarget) { target in
+                switch target.action {
+                case .add:
+                    AddWorktreeSheet(project: target.project) { path in
+                        flash("已建立工作樹：\(path)")
+                    }
+                case .switchBranch:
+                    SwitchBranchSheet(project: target.project) { branch in
+                        flash("已切換到分支「\(branch)」")
+                    }
+                case .remove:
+                    RemoveWorktreeSheet(project: target.project) { _ in
+                        flash("已移除工作樹")
+                    }
+                }
             }
             .alert("重新命名對話", isPresented: renameBinding) {
                 TextField("對話名稱", text: $renameDraft)
@@ -168,11 +186,41 @@ struct SessionsListView: View {
                             }
                         }
                     } header: {
-                        SessionGroupHeader(
-                            label: group.title,
-                            isExpanded: isExpanded(group)
-                        ) {
-                            collapse.toggle(group.key)
+                        HStack(spacing: Metrics.space2) {
+                            SessionGroupHeader(
+                                label: group.title,
+                                isExpanded: isExpanded(group)
+                            ) {
+                                collapse.toggle(group.key)
+                            }
+                            // The desktop's project lane carries the worktree
+                            // actions (apps/desktop/src/app/chat/sidebar/projects).
+                            // The phone offers them only where the lane is a
+                            // project with a folder to point git at.
+                            if let project = worktreeProject(for: group) {
+                                Menu {
+                                    Button {
+                                        worktreeTarget = WorktreeActionTarget(project: project, action: .add)
+                                    } label: {
+                                        Label(WorktreeCopy.addTitle, systemImage: "plus.square.on.square")
+                                    }
+                                    Button {
+                                        worktreeTarget = WorktreeActionTarget(project: project, action: .switchBranch)
+                                    } label: {
+                                        Label(WorktreeCopy.switchTitle, systemImage: "arrow.triangle.branch")
+                                    }
+                                    Button {
+                                        worktreeTarget = WorktreeActionTarget(project: project, action: .remove)
+                                    } label: {
+                                        Label(WorktreeCopy.removeTitle, systemImage: "trash")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .foregroundStyle(Palette.textTertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("專案的工作樹動作")
+                            }
                         }
                     }
                 }
@@ -500,6 +548,19 @@ struct SessionsListView: View {
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
         !collapse.isCollapsed(group.key)
+    }
+
+    /// The project a lane belongs to, when it is one git can act on.
+    ///
+    /// The lane key carries the project id (SessionGrouping.projectGroups),
+    /// and a project without a folder has nowhere to point git at.
+    private func worktreeProject(for group: SessionGroup) -> HermesProject? {
+        guard group.key.hasPrefix("project:") else { return nil }
+        let id = String(group.key.dropFirst("project:".count))
+        guard !id.isEmpty, id != "none" else { return nil }
+        guard let project = store.projects.first(where: { $0.id == id }) else { return nil }
+        guard let root = project.rootPath, !root.isEmpty else { return nil }
+        return project
     }
 
     private func runSearch() async {

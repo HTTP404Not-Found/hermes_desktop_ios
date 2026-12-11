@@ -21,15 +21,13 @@
 |---|---|---|---|---|
 | C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 只有專案層級的分欄 | 部分 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
-| C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
 
-調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 部分補齊（專案層級的分欄已補，資料夾與 worktree 子節點待 C6）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）仍待移植。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 部分補齊（專案層級的分欄已補，資料夾與 worktree 子節點待 C6 的工作樹清單接上專案樹）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）已補齊（見已補）。
 
 ## D 設定分頁（阻斷級）
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| D5 | 通知設定（Alerts／Sounds） | settings/other-subpages.tsx:23-26 | 無 | 未補 |
 
 ## E 側邊欄（表現不同）
 
@@ -55,7 +53,8 @@
 
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
-訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式。
+訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
+通知與音效設定、工作樹。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -360,3 +359,37 @@ projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專�
 並多了一個自己才有的 failed，needs-input 在手機端沒有可讀的狀態，所以沒有這一欄；草稿桶在桌面版是
 「開著但還沒送出任何一輪」的對話（store/session-states.ts 的 `$draftSessionIds`），手機版取「目前
 開著、還沒有任何訊息」的那場對話——清單裡其他零訊息的對話歸閒置。
+
+**通知與音效設定（2026-12-12，D5）**：桌面版有「桌面通知」與「聲音」兩個設定子頁
+（apps/desktop/src/app/settings/notifications-settings.tsx:143），iPhone 版原本沒有。iOS：
+新檔 `Features/Settings/NotificationSettingsView.swift`（一個頁面兩個 Section：桌面通知／
+聲音）＋ `Features/Settings/NotificationCoordinator.swift`（權限請求、UNNotificationCategory
+的「核准／拒絕」、派送守門、節流、靜默窗、提示音與觸感）＋ `Core/Storage/AppSettings.swift`
+的三組本機偏好（對應桌面版的 `hermes:native-notifications`、`hermes.desktop.hapticsMuted`、
+`hermes.desktop.completionSoundVariantId`；不寫進閘道器的共用設定，桌面版也不寫）＋
+`Core/State/HermesStore.swift` 的四個派送點（回合完成、回合失敗、核准、澄清）與通知按鈕的
+核准回覆（`answerApprovalFromNotification`：提示還在就走既有的 `respond`／
+`approval.respond` 路徑，App 重啟後提示不在了才用通知帶的 session id 回退）。派送照桌面版
+的順序（主開關 → 種類開關 → 重連後四秒靜默窗 → 一秒節流），提示音預覽繞過靜音。
+**已知差異**：iOS 進入背景會掛起 App，websocket 事件收不到，所以手機是在 App 仍在前景
+（事件送得進來）時派發本機通知；桌面版的「只在背景時推播」要閘道器端有 APNs，而參考庫
+沒有任何 APNs 實作。桌面版的 14 個 WebAudio 合成音色無法在 iOS 原樣移植（AVAudioPlayer
+需要音檔），收斂成四個系統音效（無聲／提示音／新郵件／輕觸），預設與桌面版相同。
+背景工作完成、排程工作結果、額度提醒、外掛通知四種在手機端沒有事件來源，開關與文案保留。
+
+**工作樹（2026-12-12，C6）**：桌面版的專案樹可以新增／移除工作樹、切換分支
+（apps/desktop/src/app/chat/sidebar/projects/），iPhone 版原本只有唯讀清單。iOS：新檔
+`Features/Sessions/GitWorktrees.swift`（模型＋`extension HermesClient` 的六個端點）＋
+`Features/Sessions/WorktreeSheets.swift`（新增／切換／移除三張表）＋ `SessionsListView.swift`
+的「依專案」分組欄位標題選單。全部走閘道器端 REST `/api/git/*`（branches、base-branches、
+worktrees、branch/switch、worktree/add、worktree/remove），與桌面版同一組端點；身分成
+字典送出，因為閘道器的 `worktreePath`／`existingBranch` 是 camelCase，而共享編碼器只會把
+struct 的鍵轉 snake_case、不動字典的鍵（已實測）。移除時若 git 的訊息帶著 locked／
+modified／untracked／dirty／contains 等字眼，會升級成「強制移除」的二次確認（與桌面版
+同一組字）。新增工作樹成功後可以直接「在這個目錄開新對話」（記住工作目錄，下一次
+`session.create` 以 `cwd`＋`cwd_explicit` 帶上）。假閘道器補上同一組路由與狀態，
+`scripts/probe-git-worktree.py` 十項全過（列表欄位形狀、切換、未知分支拒絕、新增、重複
+分支拒絕、camelCase 的 worktreePath 必填、鎖住的工作樹拒絕、強制移除）。**已知差異**：
+桌面版的「開啟已簽出的分支」與「追蹤遠端」未移植（前者要在既有工作樹裡開對話，屬 Core
+掛鉤；後者要 `gh` 與遠端憑證）；桌面版移除時還能「只從側邊欄隱藏軌道」，手機沒有側邊欄
+軌道可藏，只做 git 移除。型別檢查 0 errors／22 warnings。

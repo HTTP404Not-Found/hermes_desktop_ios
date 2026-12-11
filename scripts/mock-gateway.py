@@ -231,6 +231,33 @@ STATE = {
         },
     ],
     "active_project_id": None,
+    # The repository the worktree sheet acts on (`/api/git/*`). The keys are
+    # the gateway's own camelCase ones: web_git.py answers `worktreePath`,
+    # `isMain`, `checkedOut` and `isDefault`, and the phone reads them as they
+    # are (the shared decoder leaves a camelCase key alone).
+    "git": {
+        "repo": "/Users/you/Documents/hermes_ios",
+        "branches": [
+            {"name": "main", "checkedOut": True, "isDefault": True, "isRemote": False,
+             "worktreePath": "/Users/you/Documents/hermes_ios"},
+            {"name": "feature/login", "checkedOut": False, "isDefault": False, "isRemote": False,
+             "worktreePath": None},
+            {"name": "origin/main", "checkedOut": False, "isDefault": False, "isRemote": True,
+             "worktreePath": None},
+        ],
+        "base_branches": [
+            {"name": "main", "isRemote": False, "isDefault": True},
+            {"name": "origin/main", "isRemote": True, "isDefault": False},
+        ],
+        "worktrees": [
+            {"path": "/Users/you/Documents/hermes_ios", "branch": "main", "isMain": True,
+             "detached": False, "locked": False},
+            {"path": "/Users/you/Documents/hermes_ios/.worktrees/feature-login",
+             "branch": "feature/login", "isMain": False, "detached": False, "locked": False},
+            {"path": "/Users/you/Documents/hermes_ios/.worktrees/locked", "branch": "locked-branch",
+             "isMain": False, "detached": False, "locked": True},
+        ],
+    },
     "sessions": [
         make_session(
             "sess-ios-port",
@@ -2520,6 +2547,83 @@ def r_git_review_action(action):
     return handler
 
 
+def r_git_branches(m, q, body):
+    # The branches of a repository (hermes_cli/web_git.py::branch_list): the
+    # local heads first, the remote-tracking refs that have no local head after
+    # them. The route wraps them (git.py::git_branches_route).
+    return 200, {"branches": STATE["git"]["branches"]}
+
+
+def r_git_base_branches(m, q, body):
+    # The branches a new worktree can be based on (web_git.py::base_branch_list).
+    return 200, {"branches": STATE["git"]["base_branches"]}
+
+
+def r_git_worktrees(m, q, body):
+    # The trees of a repository (web_git.py::worktree_list), the main one first.
+    return 200, {"worktrees": STATE["git"]["worktrees"]}
+
+
+def r_git_branch_switch(m, q, body):
+    # The repository's own working directory moves onto a branch
+    # (web_git.py::branch_switch). A branch git does not know is refused the way
+    # git refuses it.
+    body = body or {}
+    path = body.get("path") or ""
+    branch = body.get("branch") or ""
+    if not path:
+        return 400, {"detail": "invalid_params"}
+    if not branch:
+        return 400, {"detail": "Branch name is required."}
+    known = any(row["name"] == branch for row in STATE["git"]["branches"])
+    if not known:
+        return 400, {"detail": "error: pathspec '%s' did not match any file(s) known to git" % branch}
+    for row in STATE["git"]["worktrees"]:
+        if row["isMain"]:
+            row["branch"] = branch
+    for row in STATE["git"]["branches"]:
+        row["checkedOut"] = row["name"] == branch
+    return 200, {"branch": branch}
+
+
+def r_git_worktree_add(m, q, body):
+    # A new tree on a new branch (web_git.py::worktree_add). The body carries
+    # `path`, `name`, `branch` and `base`; `existingBranch` is the other mode.
+    body = body or {}
+    path = body.get("path") or ""
+    branch = body.get("branch") or ""
+    if not path or not branch:
+        return 400, {"detail": "invalid_params"}
+    if any(row["branch"] == branch for row in STATE["git"]["worktrees"]):
+        return 400, {"detail": "fatal: a branch named '%s' already exists" % branch}
+    target = path + "/.worktrees/" + branch.replace("/", "-")
+    STATE["git"]["worktrees"].append(
+        {"path": target, "branch": branch, "isMain": False, "detached": False, "locked": False})
+    STATE["git"]["branches"].append(
+        {"name": branch, "checkedOut": False, "isDefault": False, "isRemote": False,
+         "worktreePath": target})
+    return 200, {"path": target, "branch": branch, "repoRoot": path}
+
+
+def r_git_worktree_remove(m, q, body):
+    # Removing a tree keeps the branch; a locked tree refuses to go without
+    # --force, and the message is what the phone reads to offer the forced
+    # removal (the desktop reads the same words, entered-content.tsx).
+    body = body or {}
+    path = body.get("path") or ""
+    worktree_path = body.get("worktreePath") or ""
+    force = bool(body.get("force"))
+    if not path or not worktree_path:
+        return 400, {"detail": "invalid_params"}
+    row = next((w for w in STATE["git"]["worktrees"] if w["path"] == worktree_path), None)
+    if row is None:
+        return 400, {"detail": "fatal: '%s' is not a working tree" % worktree_path}
+    if row.get("locked") and not force:
+        return 400, {"detail": "fatal: cannot remove locked working tree '%s'" % worktree_path}
+    STATE["git"]["worktrees"] = [w for w in STATE["git"]["worktrees"] if w["path"] != worktree_path]
+    return 200, {"removed": worktree_path}
+
+
 def r_transcribe(m, q, body):
     return 200, {"ok": True, "transcript": "幫我看一下例程列表為什麼是空的。", "provider": "whisper"}
 
@@ -2797,6 +2901,12 @@ ROUTES = [
     ("POST", r"^/api/git/review/stage$", r_git_review_action("stage")),
     ("POST", r"^/api/git/review/unstage$", r_git_review_action("unstage")),
     ("POST", r"^/api/git/review/revert$", r_git_review_action("revert")),
+    ("GET", r"^/api/git/branches$", r_git_branches),
+    ("GET", r"^/api/git/base-branches$", r_git_base_branches),
+    ("GET", r"^/api/git/worktrees$", r_git_worktrees),
+    ("POST", r"^/api/git/branch/switch$", r_git_branch_switch),
+    ("POST", r"^/api/git/worktree/add$", r_git_worktree_add),
+    ("POST", r"^/api/git/worktree/remove$", r_git_worktree_remove),
     ("POST", r"^/api/audio/transcribe$", r_transcribe),
     ("POST", r"^/api/audio/speak$", r_speak),
     ("GET", r"^/api/delegation/routing$", r_delegation),

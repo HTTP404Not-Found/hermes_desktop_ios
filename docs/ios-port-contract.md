@@ -64,6 +64,15 @@
    `projects`／`projectsUnavailable`、`loadProjects`（`projects.list`）、`moveToProject`、
    `detachFromProject` 與 `applyMembership`。專案清單與移動寫入都住在 store（對話列自帶的
    `SessionInfo.projectID` 也在模型裡），沒有 extension 點。
+   **例外（2026-12-12，第十三處）**：D5 與 C6 觸及 `Core/Storage/AppSettings.swift` 與
+   `Core/State/HermesStore.swift`：`AppSettings` 加入通知的三組本機偏好（啟用與種類、
+   靜音、完成提示音），偏好要隨其他設定持久化，而 `AppSettings` 是共用檔、沒有 extension
+   點；`HermesStore` 加入通知派送的呼叫點（回合完成／失敗、核准、澄清）、通知按鈕的核准
+   回覆（`answerApprovalFromNotification`），以及工作樹建立後在該目錄開新對話的掛鉤
+   （`startNewSession(inWorkingDirectory:)`：記住工作目錄，下一次 `session.create` 以
+   `cwd`＋`cwd_explicit` 帶上，D6 的 `Core/Storage/SessionWorkspace` 機制）。socket 的事件
+   映射是 Core 內的封閉 switch 且不得修改，所以派送點只能落在 store；工作目錄機制同樣
+   沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

@@ -353,6 +353,18 @@ final class HermesStore {
     // MARK: - Lifecycle
 
     func configure(with settings: AppSettings) async {
+        // The notification coordinator reads the same preferences and answers
+        // the approval buttons its notifications carry.
+        NotificationCoordinator.shared.attach(settings: settings)
+        NotificationCoordinator.shared.approvalHandler = { [weak self] promptID, sessionID, approve in
+            Task {
+                await self?.answerApprovalFromNotification(
+                    promptID: promptID,
+                    sessionID: sessionID,
+                    approve: approve
+                )
+            }
+        }
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
         await socket.configure(baseURL: settings.normalizedServerURL, token: settings.apiKey)
         activeBaseURL = settings.normalizedServerURL
@@ -391,6 +403,10 @@ final class HermesStore {
             // session's pending prompts arrive without a first message.
             try? await socket.connect()
             isSocketConnected = await socket.isConnected
+            // A reconnect replays the state that already existed, so the
+            // desktop holds OS notifications back for four seconds after the
+            // socket opens (store/notify-baseline.ts).
+            NotificationCoordinator.shared.markBaseline()
             // The subagent frames arrive on their own channel; the roster
             // poll below is the safety net that catches a run the socket
             // missed.
@@ -463,6 +479,7 @@ final class HermesStore {
                 if !pendingPrompts.contains(where: { $0.id == request.id }) {
                     pendingPrompts.append(request)
                 }
+                notifyPrompt(request)
             }
         }
         settlementTask = Task { [weak self] in
@@ -670,6 +687,19 @@ final class HermesStore {
         hasOlderMessages = false
         isLoadingOlderMessages = false
         transcriptNextCursor = nil
+    }
+
+    /// Start a fresh conversation in a given working directory.
+    ///
+    /// The desktop opens the conversation right after it made a worktree
+    /// (worktree-dialog.tsx, requestStartWorkSession); the phone has no host
+    /// call to make, so the directory is remembered and the next
+    /// `session.create` carries it as an explicit cwd (Core/Storage/
+    /// SessionWorkspace).
+    func startNewSession(inWorkingDirectory cwd: String) {
+        guard !isStreaming else { return }
+        SessionWorkspace.remember(cwd, server: activeBaseURL?.absoluteString)
+        startNewSession()
     }
 
     // MARK: - Attachments
@@ -1283,6 +1313,26 @@ final class HermesStore {
         await socket.respond(id: request.id, result: result)
     }
 
+    /// Answer an approval that a notification button raised. The parked
+    /// prompt is gone when the app was relaunched while the notification was
+    /// up, so the session the notification carried is the fallback address.
+    func answerApprovalFromNotification(promptID: String, sessionID: String?, approve: Bool) async {
+        let choice = approve ? "once" : "deny"
+        if pendingPrompts.contains(where: { $0.id == promptID }) {
+            await answerApproval(promptID: promptID, choice: choice)
+            return
+        }
+        guard let sessionID, !sessionID.isEmpty else { return }
+        _ = try? await socket.call(
+            "approval.respond",
+            params: [
+                "session_id": .string(sessionID),
+                "request_id": .string(promptID),
+                "choice": .string(choice),
+            ]
+        )
+    }
+
     /// Answer a clarify: one `clarify.lock` per question, in order, because the
     /// last lock is the one that unblocks the turn.
     func answerClarify(promptID: String, answers: [String: String]) async {
@@ -1333,6 +1383,40 @@ final class HermesStore {
             return known
         }
         return request.params["execution_generation"]?.number.map(Int.init)
+    }
+
+    /// Raise the notification the desktop raises for a parked approval or
+    /// clarify (the desktop's approval-request.ts and input-requests.ts).
+    private func notifyPrompt(_ request: HermesGatewaySocket.ServerRequest) {
+        let sessionID = request.params["session_id"]?.string
+        switch request.method {
+        case "approval":
+            let summary = request.params["description"]?.string
+                ?? request.params["command"]?.string
+                ?? request.params["tool_name"]?.string
+                ?? ""
+            Task {
+                await NotificationCoordinator.shared.dispatch(
+                    kind: .approval,
+                    title: "需要核准",
+                    body: summary.isEmpty ? nil : summary,
+                    sessionID: sessionID,
+                    promptID: request.id,
+                    approvalRequest: true
+                )
+            }
+        case "clarify":
+            Task {
+                await NotificationCoordinator.shared.dispatch(
+                    kind: .input,
+                    title: "需要輸入",
+                    body: "Hermes 正在等待你的回應。",
+                    sessionID: sessionID
+                )
+            }
+        default:
+            break
+        }
     }
 
     private func apply(_ event: HermesStreamEvent, turnID: String) {
@@ -1438,11 +1522,31 @@ final class HermesStore {
 
         case .error(let message):
             lastError = message
+            Task {
+                await NotificationCoordinator.shared.dispatch(
+                    kind: .turnError,
+                    title: "本輪失敗",
+                    body: message,
+                    sessionID: currentSessionID
+                )
+            }
 
-        case .completed(_, let finalText):
+        case .completed(let sessionID, let finalText):
             if let finalText, !finalText.isEmpty, turns[index].text.isEmpty {
                 turns[index].text = finalText
             }
+            let reply = (finalText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = reply.isEmpty ? "訊息已完成。" : String(reply.prefix(140))
+            Task {
+                await NotificationCoordinator.shared.dispatch(
+                    kind: .turnDone,
+                    title: "Hermes 已完成",
+                    body: body,
+                    sessionID: sessionID.isEmpty ? currentSessionID : sessionID
+                )
+            }
+            NotificationCoordinator.shared.playCompletionSound()
+            NotificationCoordinator.shared.playHaptic()
         }
     }
 

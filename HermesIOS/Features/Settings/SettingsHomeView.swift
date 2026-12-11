@@ -96,6 +96,11 @@ struct SettingsHomeView: View {
         ]),
         Group(id: "system", title: "系統", entries: [
             SettingsEntry(
+                id: "notifications", title: "通知", subtitle: "桌面通知、完成提示音與通知權限",
+                systemImage: "bell.badge.fill", tint: Primitive.blue,
+                keywords: ["通知", "notification", "聲音", "sound", "提示音", "bell", "桌面通知", "核准", "approval"]
+            ),
+            SettingsEntry(
                 id: "plugins", title: "外掛", subtitle: "已安裝外掛與它們的設定頁",
                 systemImage: "puzzlepiece.extension.fill", tint: Primitive.violet,
                 keywords: ["plugin", "外掛", "plugin settings"]
@@ -242,6 +247,8 @@ struct SettingsHomeView: View {
             NavigationLink { SafetySettingsView() } label: { row(entry) }
         case "sessions":
             NavigationLink { SessionsSettingsView() } label: { row(entry) }
+        case "notifications":
+            NavigationLink { NotificationSettingsView() } label: { row(entry) }
         case "plugins":
             NavigationLink { PluginsSettingsView() } label: { row(entry) }
         case "billing":

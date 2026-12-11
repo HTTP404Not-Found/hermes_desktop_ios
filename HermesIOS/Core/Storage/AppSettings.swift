@@ -78,6 +78,30 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(textSize.rawValue, forKey: Keys.textSize) }
     }
 
+    // Notifications
+    /// The desktop's native-notification master switch (the `enabled` field of
+    /// `hermes:native-notifications`). Turning it off silences every kind.
+    var nativeNotificationsEnabled: Bool {
+        didSet { UserDefaults.standard.set(nativeNotificationsEnabled, forKey: Keys.nativeNotificationsEnabled) }
+    }
+    /// The desktop's per-kind switches (the `kinds` field of the same blob),
+    /// keyed by the desktop's kind ids. A kind that is absent is on, the way
+    /// the desktop's defaults are.
+    var nativeNotificationKinds: [String: Bool] {
+        didSet { persistNativeNotificationKinds() }
+    }
+    /// The desktop's app-sounds mute (`hermes.desktop.hapticsMuted`): it
+    /// silences the turn-end cue, the haptics and the notification sound.
+    var hapticsMuted: Bool {
+        didSet { UserDefaults.standard.set(hapticsMuted, forKey: Keys.hapticsMuted) }
+    }
+    /// The desktop's completion-sound variant
+    /// (`hermes.desktop.completionSoundVariantId`); 0 is "no sound". The ids
+    /// are this app's own list, not the desktop's fourteen WebAudio presets.
+    var completionSoundVariantID: Int {
+        didSet { UserDefaults.standard.set(completionSoundVariantID, forKey: Keys.completionSoundVariantID) }
+    }
+
     enum TextSize: String, CaseIterable, Identifiable {
         case small, medium, large, xLarge
         var id: String { rawValue }
@@ -116,6 +140,10 @@ final class AppSettings {
         static let showTimelineRail = "hermes.showTimelineRail"
         static let keepAwake = "hermes.keepAwake"
         static let textSize = "hermes.textSize"
+        static let nativeNotificationsEnabled = "hermes.nativeNotificationsEnabled"
+        static let nativeNotificationKinds = "hermes.nativeNotificationKinds"
+        static let hapticsMuted = "hermes.hapticsMuted"
+        static let completionSoundVariantID = "hermes.completionSoundVariantID"
     }
 
     init() {
@@ -146,6 +174,22 @@ final class AppSettings {
         showTimelineRail = d.object(forKey: Keys.showTimelineRail) as? Bool ?? true
         keepAwakeWhileStreaming = d.object(forKey: Keys.keepAwake) as? Bool ?? true
         textSize = TextSize(rawValue: d.string(forKey: Keys.textSize) ?? "medium") ?? .medium
+        nativeNotificationsEnabled = d.object(forKey: Keys.nativeNotificationsEnabled) as? Bool ?? true
+        if let data = d.data(forKey: Keys.nativeNotificationKinds),
+           let stored = try? HermesCoding.decoder.decode([String: Bool].self, from: data) {
+            nativeNotificationKinds = stored
+        } else {
+            nativeNotificationKinds = [:]
+        }
+        hapticsMuted = d.object(forKey: Keys.hapticsMuted) as? Bool ?? false
+        completionSoundVariantID = d.object(forKey: Keys.completionSoundVariantID) as? Int ?? 1
+    }
+
+    /// The kinds live in one JSON blob, so a new kind does not need a user
+    /// defaults key of its own.
+    private func persistNativeNotificationKinds() {
+        guard let data = try? HermesCoding.encoder.encode(nativeNotificationKinds) else { return }
+        UserDefaults.standard.set(data, forKey: Keys.nativeNotificationKinds)
     }
 
     // MARK: - Derived
