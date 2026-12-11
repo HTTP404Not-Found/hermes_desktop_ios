@@ -14,13 +14,10 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| B2 | 推理全域顯示開關＋耗時 | message-parts.tsx:381-481 | 有折疊、無全域開關 | 未補 |
 | B3 | 工具列語意標題／subtitle／四態 | tool/fallback-model/index.ts:151,706 | 只有原始工具名 | 未補 |
 | B4 | 工具執行分組（run grouping） | tool/fallback.tsx:1099-1177 | 逐一渲染 | 未補 |
-| B5 | 工具列複製＋dismiss | tool/fallback.tsx:40,57 | 無 | 未補 |
 | B6 | Sticky prompt clip | user-message.tsx:705-712 | 無 | 未補 |
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
-| B8 | 內容被拒區塊（contentRefused） | thread/system-message.tsx:73-104 | 落成一般系統訊息 | 未補 |
 | B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
 
 ## C 側邊欄／會話管理（阻斷級）
@@ -145,6 +142,22 @@ branch，開啟子對話並提示）、匯出（JSON 暫存檔＋分享面板，
 開啟、新視窗、移到專案、顏色色票）在手機版沒有對應表面，未移植。寫入路徑全部沿用既有機制
 （fenced mutateSession、unread 寫入護衛、branch、deleteSession），已由 C 批次端到端覆蓋；
 本輪是純 UI 表面，型別檢查 0 errors／22 warnings。
+
+**推理顯示、工具列操作與被拒回合（2026-12-11，B2／B5／B8）**：B2 — 外觀頁新增「顯示推理區塊」
+開關（`AppSettings.showReasoning`，預設開＝桌面版 `display.show_reasoning` 的 DEFAULT_CONFIG），
+關閉時推理區塊不渲染；「思考過程」標題改桌面版 ThinkingDisclosure 的四態：串流中「思考中」、
+完成後「已思考」（無可測耗時）／「思考了片刻」（<1 秒）／「思考了 Ns」（Ns／M:SS 照
+activity-timer 的 formatElapsed）。耗時是即時量測：store 記錄推理第一個 delta 到第一個文字／
+工具事件（或回合結束）的間隔，存進 `HermesTurn.reasoningDuration`；重載的既有回合沒有量測、
+顯示「已思考」，與桌面版「沒有 measured duration 就報已思考」相同。B5 — 工具列長按選單
+「隱藏這列工具」（桌面版是 hover 的 X；tool-dismiss.ts 語意：只存於本次 app 工作階段、
+重載還原——`dismissedToolRows` 在 store，openSession／startNewSession／refreshTranscript
+清空）；工具輸出長按「複製輸出」（收合狀態下的一鍵複製；展開後仍有原生文字選取）。B8 —
+`display_kind=content_refused` 的回合不再落成一般系統訊息：`HermesTurn` 解析
+`display_metadata.content_refused.notice`，MessageRow 畫桌面版 ContentRefusedNote 的對應物
+（右對齊虛線灰卡、原文灰化、盾牌圖示＋提示文案、不可編輯無反應徽章；notice 缺省時用
+zh.ts contentRefusedNotice 轉繁體）。桌面版未移植：collapsedByDefault 子設定、推理區塊的
+即時預覽滾動跟隨（桌面版虛擬化產物）。型別檢查 0 errors／22 warnings。
 
 **卡住的對話與插件卡片（2026-12-11，A7／A8）**：開啟對話先重試三次（間隔 300 毫秒，對齊桌面版
 宣告卡住前的重試），仍失敗就立閂 `resumeExhaustedSessionID`，聊天頁蓋上不透明覆蓋層（標題

@@ -6,6 +6,7 @@ struct MessageRow: View {
     var accent: Color = Primitive.blue
 
     @Environment(HermesStore.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         // A background process is a machine notice, whatever role the wire
@@ -18,8 +19,12 @@ struct MessageRow: View {
         } else {
             switch turn.role {
             case .user:
-                userTurn
-                    .modifier(MessageActionMenu(turn: turn))
+                if turn.isContentRefused {
+                    contentRefusedTurn
+                } else {
+                    userTurn
+                        .modifier(MessageActionMenu(turn: turn))
+                }
             case .assistant:
                 assistantTurn
                     .modifier(MessageActionMenu(turn: turn))
@@ -78,14 +83,59 @@ struct MessageRow: View {
         }
     }
 
+    /// A safety-refused turn kept for display (system-message.tsx's
+    /// ContentRefusedNote): the user's own message, greyed and inert, with
+    /// the notice — never the blue bubble, never a reply.
+    private var contentRefusedTurn: some View {
+        HStack {
+            Spacer(minLength: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                if !turn.text.isEmpty {
+                    Text(turn.text)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textTertiary)
+                        .multilineTextAlignment(.leading)
+                        .textSelection(.enabled)
+                }
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "shield")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.textTertiary)
+                    Text(turn.contentRefusedNotice ?? Self.refusedNoticeFallback)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textTertiary)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .opacity(0.7)
+            .background {
+                RoundedRectangle(cornerRadius: Metrics.radiusSurface, style: .continuous)
+                    .strokeBorder(
+                        Palette.separatorStrong,
+                        style: StrokeStyle(lineWidth: Metrics.hairline, dash: [4, 3])
+                    )
+            }
+        }
+    }
+
+    /// zh.ts contentRefusedNotice, in the phone's wording.
+    static let refusedNoticeFallback = "該訊息被模型的安全過濾器拒絕 — 請換一個問題重試。"
+
     private var assistantTurn: some View {
         HStack(alignment: .top, spacing: 10) {
             InitialsAvatar(name: "Hermes", size: 26, seed: 7)
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 10) {
-                if !turn.reasoning.isEmpty {
-                    ThinkingView(text: turn.reasoning)
+                if !turn.reasoning.isEmpty, settings.showReasoning {
+                    ThinkingView(
+                        text: turn.reasoning,
+                        isThinking: store.isStreaming && turn.id == store.turns.last?.id
+                            && store.reasoningBegunAt != nil,
+                        duration: turn.reasoningDuration
+                    )
                 }
 
                 if turn.text.isEmpty {
@@ -111,9 +161,11 @@ struct MessageRow: View {
                 }
 
                 ForEach(turn.toolCalls) { call in
-                    ToolCallCard(call: call, accent: accent)
-                    if let result = turn.toolResults[call.id] {
-                        ToolResultView(result: result)
+                    if !store.dismissedToolRows.contains(call.id) {
+                        ToolCallCard(call: call, accent: accent)
+                        if let result = turn.toolResults[call.id] {
+                            ToolResultView(result: result)
+                        }
                     }
                 }
             }
@@ -138,9 +190,11 @@ struct MessageRow: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(turn.toolCalls) { call in
-                    ToolCallCard(call: call, accent: accent)
-                    if let result = turn.toolResults[call.id] {
-                        ToolResultView(result: result)
+                    if !store.dismissedToolRows.contains(call.id) {
+                        ToolCallCard(call: call, accent: accent)
+                        if let result = turn.toolResults[call.id] {
+                            ToolResultView(result: result)
+                        }
                     }
                 }
             }
@@ -156,6 +210,7 @@ struct ToolCallCard: View {
     var call: HermesToolCall
     var accent: Color = Primitive.blue
 
+    @Environment(HermesStore.self) private var store
     @State private var expanded = false
 
     private var stateTint: Color {
@@ -235,6 +290,20 @@ struct ToolCallCard: View {
             RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
                 .strokeBorder(Palette.separator, lineWidth: Metrics.hairline)
         }
+        .contextMenu {
+            // The desktop's hover X (tool-dismiss.ts); a long-press is the
+            // phone's affordance for the same hide.
+            Button("隱藏這列工具", systemImage: "eye.slash") {
+                store.dismissToolRow(call.id)
+            }
+        }
+        .contextMenu {
+            // The desktop's hover X (tool-dismiss.ts); a long-press is the
+            // phone's affordance for the same hide.
+            Button("隱藏這列工具", systemImage: "eye.slash") {
+                store.dismissToolRow(call.id)
+            }
+        }
     }
 
     private var symbol: String {
@@ -292,6 +361,13 @@ struct ToolResultView: View {
             }
         }
         .padding(.leading, 8)
+        .contextMenu {
+            // One-tap copy for the collapsed state; the expanded body still
+            // offers native text selection.
+            Button("複製輸出", systemImage: "doc.on.doc") {
+                SessionClipboard.copy(readableOutput)
+            }
+        }
     }
 
     /// The output as prose where possible.
@@ -321,8 +397,26 @@ struct ToolResultView: View {
 /// The agent's reasoning, collapsed by default.
 struct ThinkingView: View {
     var text: String
+    /// The block is still streaming (the desktop's pending state).
+    var isThinking = false
+    /// The block's measured duration, once it settles.
+    var duration: TimeInterval?
 
     @State private var expanded = false
+
+    private var headerLabel: String {
+        if isThinking { return "思考中" }
+        guard let duration else { return "已思考" }
+        if duration < 1 { return "思考了片刻" }
+        return "思考了 " + Self.formatElapsed(duration)
+    }
+
+    /// The desktop's activity-timer format: `45s`, then `1:20`.
+    static func formatElapsed(_ seconds: TimeInterval) -> String {
+        let whole = Int(seconds)
+        guard whole >= 60 else { return "\(whole)s" }
+        return "\(whole / 60):" + String(format: "%02d", whole % 60)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -333,7 +427,7 @@ struct ThinkingView: View {
                     Image(systemName: "brain.head.profile")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Palette.textTertiary)
-                    Text("思考過程")
+                    Text(headerLabel)
                         .font(Typo.micro)
                         .foregroundStyle(Palette.textTertiary)
                     Spacer(minLength: 0)

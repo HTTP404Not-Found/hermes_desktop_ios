@@ -27,6 +27,13 @@
    `retryResume`、`openSession` 的 3 次重試）。模型切換的 wire 由 store 持有、畫面只讀它；resume 的
    重試與閂要放在看得到開場失敗的那一層（桌面版 `$resumeExhaustedSessionId` 同樣在 core），而
    `openSession` 本來就在 store 裡——沒有 extension 點。
+   **例外（2026-12-11，第七處）**：B2／B5／B8 觸及三個 Core 檔：
+   `Core/Storage/AppSettings.swift` 加入 `showReasoning`（第五處的同類偏好）；
+   `Core/Models/HermesChat.swift` 的 `HermesTurn` 加入 `isContentRefused`／
+   `contentRefusedNotice`（B8）與 `reasoningDuration`（B2 的量測結果）；
+   `Core/State/HermesStore.swift` 加入推理計時（`reasoningBegunAt`／`reasoningEndedAt`）與
+   `dismissedToolRows`（B5）。三處都是**既有結構缺欄位**：被拒與耗時要隨列解析、計時與
+   隱藏狀態要跨畫面共享，沒有 extension 點。
    兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；

@@ -15,6 +15,7 @@ struct AppearanceSettingsView: View {
             themeSection
             canvasSection
             reactionsSection
+            reasoningSection
             textSection
         }
         .listStyle(.insetGrouped)
@@ -115,6 +116,20 @@ struct AppearanceSettingsView: View {
             Text("iMessage 風格的表情回應 — 你可以給訊息加回應，Hermes 也能回應你的訊息。")
         }
     }
+
+    private var reasoningSection: some View {
+        Section {
+            Toggle("顯示推理區塊", isOn: Binding(
+                get: { settings.showReasoning },
+                set: { settings.showReasoning = $0 }
+            ))
+        } header: {
+            SettingsSectionLabel(title: "訊息")
+        } footer: {
+            Text("回答過程中的推理摘要（「思考過程」區塊）。關閉後推理仍會記錄，只是不顯示。")
+        }
+    }
+
 
     // MARK: - Text
 

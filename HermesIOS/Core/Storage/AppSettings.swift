@@ -57,6 +57,13 @@ final class AppSettings {
     var reactionsEnabled: Bool {
         didSet { UserDefaults.standard.set(reactionsEnabled, forKey: Keys.reactions) }
     }
+    /// The desktop's `display.show_reasoning` (Settings → Chat → Reasoning
+    /// Blocks; store/reasoning-disclosure.ts). On by default like the
+    /// desktop's DEFAULT_CONFIG — turning it off is the exception, not the
+    /// rule (a quoted "false" in config.yaml still means off there).
+    var showReasoning: Bool {
+        didSet { UserDefaults.standard.set(showReasoning, forKey: Keys.showReasoning) }
+    }
     var keepAwakeWhileStreaming: Bool {
         didSet { UserDefaults.standard.set(keepAwakeWhileStreaming, forKey: Keys.keepAwake) }
     }
@@ -98,6 +105,7 @@ final class AppSettings {
         static let autoSpeak = "hermes.autoSpeak"
         static let streamToolOutput = "hermes.streamToolOutput"
         static let reactions = "hermes.reactions"
+        static let showReasoning = "hermes.showReasoning"
         static let keepAwake = "hermes.keepAwake"
         static let textSize = "hermes.textSize"
     }
@@ -126,6 +134,7 @@ final class AppSettings {
         autoSpeakReplies = d.object(forKey: Keys.autoSpeak) as? Bool ?? false
         streamToolOutput = d.object(forKey: Keys.streamToolOutput) as? Bool ?? true
         reactionsEnabled = d.object(forKey: Keys.reactions) as? Bool ?? false
+        showReasoning = d.object(forKey: Keys.showReasoning) as? Bool ?? true
         keepAwakeWhileStreaming = d.object(forKey: Keys.keepAwake) as? Bool ?? true
         textSize = TextSize(rawValue: d.string(forKey: Keys.textSize) ?? "medium") ?? .medium
     }

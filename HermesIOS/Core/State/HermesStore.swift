@@ -82,6 +82,13 @@ final class HermesStore {
     private(set) var isStreaming = false
     private(set) var activeToolCalls: [HermesToolCall] = []
     private(set) var pendingReasoning = ""
+    /// When the running turn's reasoning began and ended. Live measurement
+    /// only — a stored block carries none, so it reads as 已思考.
+    private(set) var reasoningBegunAt: Date?
+    private(set) var reasoningEndedAt: Date?
+    /// Tool rows the reader hid this app session (desktop's tool-dismiss.ts:
+    /// in-memory, and a transcript reload brings them back).
+    private(set) var dismissedToolRows: Set<String> = []
     /// The tool the model is still emitting a call for.
     private(set) var pendingToolName: String?
     /// The generation fence the gateway demands on every control verb.
@@ -578,8 +585,9 @@ final class HermesStore {
         currentSessionID = session.id
         runtimeSessionID = nil
         // Opening any conversation leaves a previous wall behind; a failure
-        // below re-arms it for this one.
+        // below re-arms it for this one. Hidden tool rows go with it.
         resumeExhaustedSessionID = nil
+        dismissedToolRows = []
         // Opening a conversation clears its unread flag — the user is now
         // looking at it (the desktop's clearUnreadOnOpen). Best-effort and
         // off the critical path: a failed write is healed by the next honest
@@ -640,9 +648,12 @@ final class HermesStore {
         runtimeSessionID = nil
         // A fresh draft leaves the stranded-session wall behind.
         resumeExhaustedSessionID = nil
+        dismissedToolRows = []
         turns = []
         activeToolCalls = []
         pendingReasoning = ""
+        reasoningBegunAt = nil
+        reasoningEndedAt = nil
         hasOlderMessages = false
         isLoadingOlderMessages = false
         transcriptNextCursor = nil
@@ -665,6 +676,12 @@ final class HermesStore {
 
     func removePendingFile(_ path: String) {
         pendingFiles.removeAll { $0 == path }
+    }
+
+    /// Hide a tool row for the rest of this app session (the desktop's
+    /// dismissToolRow); a transcript reload brings it back.
+    func dismissToolRow(_ id: String) {
+        dismissedToolRows.insert(id)
     }
 
     func deleteSession(_ session: SessionInfo) async {
@@ -847,6 +864,8 @@ final class HermesStore {
         isStreaming = true
         activeToolCalls = []
         pendingReasoning = ""
+        reasoningBegunAt = nil
+        reasoningEndedAt = nil
 
         streamTask = Task { [weak self] in
             guard let self else { return }
@@ -1051,10 +1070,24 @@ final class HermesStore {
         turns[index].text = text
     }
 
+    /// Reasoning stops when the turn's first text or tool event arrives.
+    private func endReasoningIfNeeded() {
+        if reasoningBegunAt != nil, reasoningEndedAt == nil { reasoningEndedAt = Date() }
+    }
+
     private func finishTurn(turnID: String) {
         isStreaming = false
         activeToolCalls = []
         pendingReasoning = ""
+        // The reasoning block's measured duration (the desktop's
+        // ThinkingDisclosure): first delta to the first text/tool event, or
+        // to the turn's end when reasoning ran all the way to it.
+        if let begun = reasoningBegunAt,
+           let index = turns.firstIndex(where: { $0.id == turnID }) {
+            turns[index].reasoningDuration = max(0, (reasoningEndedAt ?? Date()).timeIntervalSince(begun))
+        }
+        reasoningBegunAt = nil
+        reasoningEndedAt = nil
         if let index = turns.firstIndex(where: { $0.id == turnID }) {
             turns[index].isStreaming = false
         }
@@ -1067,6 +1100,8 @@ final class HermesStore {
         isStreaming = false
         activeToolCalls = []
         pendingReasoning = ""
+        reasoningBegunAt = nil
+        reasoningEndedAt = nil
         for index in turns.indices {
             turns[index].isStreaming = false
         }
@@ -1168,6 +1203,7 @@ final class HermesStore {
             // orphan the rest of the stream and the bubble would stay empty.
 
         case .textDelta(_, let text, _):
+            endReasoningIfNeeded()
             turns[index].text += text
 
         case .reaction(let rowID, let reactions, let role):
@@ -1186,17 +1222,21 @@ final class HermesStore {
 
         case .interimText(_, let text):
             // An interim comment seals the current segment as its own bubble.
+            endReasoningIfNeeded()
             turns[index].text += text
             turns[index].text += "\n\n"
 
         case .reasoningDelta(_, let text):
+            if reasoningBegunAt == nil { reasoningBegunAt = Date() }
             pendingReasoning += text
             turns[index].reasoning = pendingReasoning
 
         case .toolGenerating(let name):
+            endReasoningIfNeeded()
             pendingToolName = name
 
         case .toolCallStart(let id, let name, let arguments):
+            endReasoningIfNeeded()
             let call = HermesToolCall(
                 id: id, name: name, arguments: arguments,
                 state: .running, startedAt: Date(), finishedAt: nil
@@ -2045,6 +2085,8 @@ extension HermesStore {
     /// Re-read the transcript after a write that changed it. The transcript
     /// endpoint is addressed by the stored session key, not the runtime id.
     private func refreshTranscript() async {
+        // A reload restores dismissed tool rows (desktop tool-dismiss.ts).
+        dismissedToolRows = []
         guard let sessionID = currentSessionID else { return }
         guard let response = try? await client.sessionMessages(
             id: sessionID,

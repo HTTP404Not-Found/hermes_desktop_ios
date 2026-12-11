@@ -213,6 +213,15 @@ struct HermesTurn: Identifiable, Hashable {
     /// "process_complete"`; the desktop draws it as an expandable line rather
     /// than as ordinary text.
     var backgroundProcess: HermesBackgroundProcess?
+    /// A safety-refused turn kept for display: the user's own message the
+    /// model's filter refused, which the desktop draws greyed with a notice
+    /// instead of as a bubble (system-message.tsx ContentRefusedNote).
+    var isContentRefused = false
+    /// The notice the gateway stored for a refused turn, when it has one.
+    var contentRefusedNotice: String?
+    /// How long the turn's reasoning ran, measured live; a stored block
+    /// carries none and reads as 已思考.
+    var reasoningDuration: TimeInterval?
     var createdAt: Date = Date()
     var isStreaming: Bool = false
 
@@ -233,6 +242,10 @@ struct HermesTurn: Identifiable, Hashable {
         text = message.resolvedText
         reasoning = message.resolvedReasoning
         backgroundProcess = HermesBackgroundProcess(message: message)
+        // The refusal lives in the row's display metadata; its kind is the
+        // desktop's test for a refused turn (hydration.ts contentRefused).
+        isContentRefused = message.displayKind == "content_refused"
+        contentRefusedNotice = message.displayMetadata?["content_refused"]?.object?["notice"]?.string
         createdAt = message.timestamp ?? Date()
 
         var calls: [HermesToolCall] = []
