@@ -13,7 +13,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| B6 | Sticky prompt clip | user-message.tsx:705-712 | 無 | 未補 |
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
 | B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
 
@@ -222,3 +221,17 @@ ChatHomeView 接線：user 列經 UserRowFrameReporter 回報座標（錨點 pre
 變化（timelineBarWidth，手機無 hover）、busy 動畫、keyboard 導航（桌面版
 ArrowUp/Down/Home/End）、virtualizer（iOS 用 LazyVStack）、桌面版 activeIndex
 的精細規則（以「越過頂端最後一列」近似）。
+**提示釘選（2026-12-11，B6）**：桌面版的 sticky prompt clip 實際是「提示釘選」機制
+（store/prompt-pin.ts：$promptPinned 預設 true，只有明確的 false 才取消；釘選鈕在 user 氣泡的
+觸控動作上，locale 為 pinPrompts「固定提示」／unpinPrompts「取消固定提示」；未釘選時
+user-message-root 帶 data-prompt-unpinned 且不跑 clip）。iOS：新檔 `Features/Chat/PromptPin.swift`
+——`PromptPinState`（@Observable，UserDefaults hermes.promptPinned，預設開）＋`PinnedPromptBar`
+（釘住的提示列：右對齊的提示氣泡＋取消固定按鈕，底色不透明讓捲過的列被蓋住＝桌面版 clip 的作用）。
+開關接在 user 訊息的長按選單（桌面版觸控釘選鈕的手機對應）；ChatHomeView 用 A5 的列座標
+（UserRowFramesKey）判斷「最新越過視口頂端的使用者訊息」，越線時在轉錄頂端顯示釘住的提示列；
+座標改為合併而非取代（列滑出 lazy stack 後仍保留最後位置）。
+**未移植（已知差異）**：桌面版每個 user 訊息各自 position: sticky 且以 CSS clip-path
+逐框裁切被蓋住的內容（iOS 沒有 sticky 位置，改以釘住的提示列＋不透明底色覆蓋）；桌面版的 clip
+逐捲動影格寫 --sticky-prompt-clip 與邊緣淡出（--sticky-prompt-edge，MIN_EDGE_VISIBLE_PX）；
+desktop classic shell 一律釘選（$promptPinActive 只在 redesigned shell 聽 toggle），
+iOS 一律走可切換的行為。型別檢查 0 errors／22 warnings。

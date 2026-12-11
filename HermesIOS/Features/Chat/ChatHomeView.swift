@@ -344,7 +344,7 @@ struct ChatHomeView: View {
                         .disabled(store.isLoadingOlderMessages)
                     }
                     ForEach(store.turns) { turn in
-                        MessageRow(turn: turn, accent: accent)
+                        MessageRow(turn: turn, accent: accent, promptPin: promptPin)
                             .id(turn.id)
                             .modifier(UserRowFrameReporter(turnID: turn.id))
                     }
@@ -395,7 +395,10 @@ struct ChatHomeView: View {
                 viewportHeight = height
             }
             .onPreferenceChange(UserRowFramesKey.self) { frames in
-                userRowFrames = frames
+                // Merged, not replaced: a row that leaves the lazy stack stops
+                // reporting, and its last known position — above the top — is
+                // what the pin and the rail need.
+                for (id, minY) in frames { userRowFrames[id] = minY }
                 updateTimelineActive()
             }
             .overlay(alignment: .trailing) {
@@ -410,6 +413,15 @@ struct ChatHomeView: View {
                         heightCap: viewportHeight > 0 ? viewportHeight * 0.5 : 0
                     ) { entry in
                         proxy.scrollTo(entry.id, anchor: .top)
+                    }
+                }
+            }
+            .overlay(alignment: .top) {
+                // The prompt the desktop keeps at the top of the transcript
+                // while the reply scrolls under it (prompt-pin.ts).
+                if let pinnedTurn {
+                    PinnedPromptBar(text: pinnedTurn.text, accent: accent) {
+                        promptPin.setPinned(false)
                     }
                 }
             }
@@ -438,6 +450,7 @@ struct ChatHomeView: View {
     /// Where the top of the conversation sits inside the scroll view.
     @State private var topOffset: CGFloat = 0
     @State private var userRowFrames: [String: CGFloat] = [:]
+    @State private var promptPin = PromptPinState()
     @State private var timelineActiveIndex: Int?
 
     /// The rail's ticks: one per user message (the desktop derives them the
@@ -451,6 +464,17 @@ struct ChatHomeView: View {
     /// default keeps the rail visible).
     private var railVisible: Bool {
         settings.showTimelineRail && !timelineEntries.isEmpty
+    }
+
+    /// The prompt the transcript holds at its top while the rest scrolls
+    /// under it (the desktop's sticky prompt): the newest user message that
+    /// has scrolled past the top edge.
+    private var pinnedTurn: HermesTurn? {
+        guard promptPin.pinned else { return nil }
+        for turn in store.turns.reversed() where turn.role == .user {
+            if let minY = userRowFrames[turn.id], minY < 0 { return turn }
+        }
+        return nil
     }
 
     /// The active tick: the last user row at or above the viewport top, the

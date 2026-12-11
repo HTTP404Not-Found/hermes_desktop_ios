@@ -4,6 +4,9 @@ import SwiftUI
 struct MessageRow: View {
     var turn: HermesTurn
     var accent: Color = Primitive.blue
+    /// The prompt pin a user turn can toggle (the desktop's touch pin
+    /// button). Nil where no transcript owns one.
+    var promptPin: PromptPinState? = nil
 
     @Environment(HermesStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -23,7 +26,7 @@ struct MessageRow: View {
                     contentRefusedTurn
                 } else {
                     userTurn
-                        .modifier(MessageActionMenu(turn: turn))
+                        .modifier(MessageActionMenu(turn: turn, promptPin: promptPin))
                 }
             case .assistant:
                 assistantTurn

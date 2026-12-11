@@ -21,6 +21,9 @@ private enum MessageAction: Equatable {
 /// it plainly, so no confirm appears for it.
 struct MessageActionMenu: ViewModifier {
     let turn: HermesTurn
+    /// The prompt pin the desktop's touch pin button flips; nil when the row
+    /// is shown outside a transcript that owns one.
+    var promptPin: PromptPinState? = nil
 
     @Environment(HermesStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -48,6 +51,19 @@ struct MessageActionMenu: ViewModifier {
                         ask(.edit)
                     } label: {
                         Label("編輯", systemImage: "pencil")
+                    }
+                }
+                // The desktop's touch pin button on the prompt flips the
+                // global pin (store/prompt-pin.ts); the wording is its own
+                // (i18n zh-hant_assistant.ts pinPrompts / unpinPrompts).
+                if let promptPin {
+                    Button {
+                        promptPin.toggle()
+                    } label: {
+                        Label(
+                            promptPin.pinned ? "取消固定提示" : "固定提示",
+                            systemImage: promptPin.pinned ? "pin.slash" : "pin"
+                        )
                     }
                 }
                 if turn.role == .assistant, !turn.text.isEmpty {
