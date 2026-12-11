@@ -178,6 +178,59 @@ STATE = {
     # Prompts the owner queued for the next turn, by session: the gateway's
     # own FIFO, which the composer queue feeds.
     "queued_prompts": {},
+    # The stored projects (`projects.list`): what a conversation can be moved
+    # into. Each carries its folders, like the gateway Project.to_dict.
+    "projects": [
+        {
+            "id": "proj-hermes-ios",
+            "slug": "hermes-ios",
+            "name": "Hermes iOS",
+            "description": "桌面版移植到 iPhone 的專案",
+            "icon": None,
+            "color": "#4C8DFF",
+            "board_slug": None,
+            "primary_path": "/Users/you/Documents/hermes_ios",
+            "archived": False,
+            "created_at": 1730000000.0,
+            "folders": [
+                {"path": "/Users/you/Documents/hermes_ios", "label": None,
+                 "is_primary": True, "added_at": 1730000000.0},
+            ],
+        },
+        {
+            "id": "proj-docs",
+            "slug": "docs",
+            "name": "文件",
+            "description": None,
+            "icon": None,
+            "color": "#E0913A",
+            "board_slug": None,
+            "primary_path": "/Users/you/Documents/notes",
+            "archived": False,
+            "created_at": 1731000000.0,
+            "folders": [
+                {"path": "/Users/you/Documents/notes", "label": None,
+                 "is_primary": True, "added_at": 1731000000.0},
+            ],
+        },
+        {
+            "id": "proj-archived",
+            "slug": "archived",
+            "name": "封存的專案",
+            "description": None,
+            "icon": None,
+            "color": None,
+            "board_slug": None,
+            "primary_path": "/Users/you/Documents/old",
+            "archived": True,
+            "created_at": 1720000000.0,
+            "folders": [
+                {"path": "/Users/you/Documents/old", "label": None,
+                 "is_primary": True, "added_at": 1720000000.0},
+            ],
+        },
+    ],
+    "active_project_id": None,
     "sessions": [
         make_session(
             "sess-ios-port",
@@ -1853,6 +1906,28 @@ def r_session_patch(m, q, body):
         # the listing derives the flag from it.
         row["last_read_at"] = 0.0 if body["unread"] else now_iso()
         row["unread"] = bool(body["unread"])
+    if "project_membership" in body:
+        # The membership write (persistence/authority/runtime.py
+        # parse_project_membership): assigned carries exactly a project id,
+        # detached and auto carry nothing; an unknown or archived project is
+        # refused as invalid_project.
+        membership = body["project_membership"]
+        if not isinstance(membership, dict):
+            return 400, {"detail": "invalid_params"}
+        state = membership.get("state")
+        if state == "assigned":
+            if set(membership) != {"state", "project_id"} or not isinstance(membership.get("project_id"), str):
+                return 400, {"detail": "invalid_params"}
+            project = next((p for p in STATE["projects"] if p["id"] == membership["project_id"]), None)
+            if project is None or project.get("archived"):
+                return 400, {"detail": "invalid_project"}
+            row["project_id"] = project["id"]
+        elif state in ("detached", "auto"):
+            if set(membership) != {"state"}:
+                return 400, {"detail": "invalid_params"}
+            row["project_id"] = "" if state == "detached" else None
+        else:
+            return 400, {"detail": "invalid_params"}
     return ok()
 
 
@@ -2957,6 +3032,10 @@ CONTRACT_PARAMS = {
     # usage report: the desktop asks for both through these two RPCs.
     "session.steer": {"session_id", "text", "execution_generation"},
     "slash.exec": {"session_id", "command"},
+    # The project list the move-to-project action offers, and the workspace
+    # move that re-homes a conversation into a project root.
+    "projects.list": {"profile"},
+    "session.workspace.move": {"session_key", "cwd", "profile"},
 }
 
 #: The extensions the gateway stages an image under; anything else is refused.
@@ -3473,6 +3552,32 @@ class SocketSession:
                              "provider": (row or {}).get("provider") or "anthropic",
                              "cwd": "/Users/you/Documents/hermes_ios", "branch": "main"},
                 })
+        elif method == "projects.list":
+            # Every project of the profile (archived included) plus the
+            # active one (methods_projects._projects_payload).
+            self.result(request_id, {
+                "projects": STATE["projects"],
+                "active_id": STATE.get("active_project_id"),
+            })
+        elif method == "session.workspace.move":
+            # Re-home a stored session workspace (tui_gateway/methods_session.py
+            # session.workspace.move: the stored key and the new cwd).
+            key = params.get("session_key") or ""
+            cwd = params.get("cwd") or ""
+            if not key:
+                self.error(request_id, 4007, "session_key required")
+                return
+            if not cwd:
+                self.error(request_id, 4016, "cwd required")
+                return
+            with LOCK:
+                row = find_session(key)
+                if row is None:
+                    self.error(request_id, 4001, "session not found")
+                    return
+                row["cwd"] = cwd
+                row["git_repo_root"] = cwd
+            self.result(request_id, {"session_key": key, "cwd": cwd})
         elif method == "session.mutate":
             sid = params.get("session_id") or ""
             operation = params.get("operation")

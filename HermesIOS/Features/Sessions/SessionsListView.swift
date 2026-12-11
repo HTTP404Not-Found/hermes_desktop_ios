@@ -22,6 +22,7 @@ struct SessionsListView: View {
     @State private var renameTarget: SessionInfo?
     @State private var renameDraft = ""
     @State private var deleteTarget: SessionInfo?
+    @State private var projectTarget: SessionInfo?
     @State private var showImport = false
     @State private var notice: String?
     @State private var collapse = SessionGroupCollapse.shared
@@ -43,6 +44,8 @@ struct SessionsListView: View {
             .searchable(text: $query, prompt: "搜尋對話")
             .toolbar { toolbar }
             .task { await local.configure(with: settings) }
+            // The projects the move-to-project action offers.
+            .task { await store.loadProjects() }
             .task {
                 await pullRequests.configure(with: settings)
                 // The pull request a conversation opened is recovered from
@@ -58,6 +61,30 @@ struct SessionsListView: View {
             }
             .sheet(isPresented: $showImport) {
                 NavigationStack { SessionImportView() }
+            }
+            .sheet(item: $projectTarget) { session in
+                ProjectPickerSheet(
+                    projects: store.projects,
+                    currentProjectID: session.projectKey,
+                    onPick: { project in
+                        Task {
+                            if await store.moveToProject(session, project: project) {
+                                flash("已移到專案「\(project.name)」")
+                            } else {
+                                flash(store.lastError ?? "無法移到專案")
+                            }
+                        }
+                    },
+                    onDetach: {
+                        Task {
+                            if await store.detachFromProject(session) {
+                                flash("已移出專案")
+                            } else {
+                                flash(store.lastError ?? "無法移出專案")
+                            }
+                        }
+                    }
+                )
             }
             .alert("重新命名對話", isPresented: renameBinding) {
                 TextField("對話名稱", text: $renameDraft)
@@ -235,6 +262,15 @@ struct SessionsListView: View {
             } label: {
                 Label("從此處分支", systemImage: "arrow.triangle.branch")
             }
+
+            // The desktop offers a move-to-project submenu in the same
+            // menu; the phone opens the project list as a sheet.
+            Button {
+                projectTarget = item.session
+            } label: {
+                Label("移到專案", systemImage: "folder")
+            }
+            .disabled(store.projects.isEmpty)
 
             Button {
                 Task { await store.setPinned(item.session, pinned: !item.isPinned) }

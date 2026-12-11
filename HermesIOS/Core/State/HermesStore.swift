@@ -50,6 +50,12 @@ final class HermesStore {
 
     // Data
     private(set) var sessions: [SessionInfo] = []
+    /// The gateway projects (`projects.list`), the targets of the
+    /// move-to-project action.
+    private(set) var projects: [HermesProject] = []
+    /// The deployment has no projects RPC (an older gateway): the move
+    /// action stays out of the menu instead of failing.
+    private(set) var projectsUnavailable = false
     private(set) var turns: [HermesTurn] = []
     /// The transcript page state behind the "show earlier" control: the
     /// gateway pages the transcript backward with a cursor
@@ -476,7 +482,8 @@ final class HermesStore {
         async let r: Void = loadRoutines()
         async let g: Void = loadMessaging()
         async let cfg: Void = loadConfig()
-        _ = await (s, c, m, p, r, g, cfg)
+        async let pr: Void = loadProjects()
+        _ = await (s, c, m, p, r, g, cfg, pr)
     }
 
     // MARK: - Sessions
@@ -752,6 +759,93 @@ final class HermesStore {
             // must not keep asserting the new one.
             unreadWriteGuard[session.id] = nil
             lastError = Self.describe(error)
+        }
+    }
+
+    /// Read the gateway projects (`projects.list`).
+    ///
+    /// The desktop asks for the whole project tree; the phone needs the
+    /// projects with their folders, because the conversations carry their own
+    /// project (`SessionInfo.projectID`) and group themselves by it.
+    func loadProjects() async {
+        do {
+            let result = try await socket.call("projects.list")
+            let data = try HermesCoding.encoder.encode(result)
+            let payload = try HermesCoding.decoder.decode(HermesProjectsPayload.self, from: data)
+            projects = (payload.projects ?? []).filter { $0.archived != true }
+            projectsUnavailable = false
+        } catch {
+            projects = []
+            projectsUnavailable = true
+        }
+    }
+
+    /// Move a conversation into a project.
+    ///
+    /// The desktop move is two writes: the workspace follows the project root
+    /// folder (`session.workspace.move`, addressed by the stored key) and the
+    /// membership write files the project onto the conversation
+    /// (`session.mutate` operation `sidebar`, payload `project_membership`).
+    /// The phone sends the membership through the same fenced REST write it
+    /// uses for rename and pin.
+    @discardableResult
+    func moveToProject(_ session: SessionInfo, project: HermesProject) async -> Bool {
+        guard let root = project.rootPath, !root.isEmpty else {
+            lastError = "這個專案沒有資料夾，無法移入。"
+            return false
+        }
+        do {
+            _ = try await socket.call("session.workspace.move", params: [
+                "session_key": .string(session.id),
+                "cwd": .string(root),
+            ])
+        } catch {
+            lastError = Self.describe(error)
+            return false
+        }
+        do {
+            try await client.mutateSession(id: session.id, body: [
+                "project_membership": .object([
+                    "state": .string("assigned"),
+                    "project_id": .string(project.id),
+                ])
+            ])
+        } catch {
+            lastError = Self.describe(error)
+            return false
+        }
+        applyMembership(sessionID: session.id, projectID: project.id, cwd: root)
+        await loadSessions()
+        return true
+    }
+
+    /// Leave a project (`project_membership` state `detached`; the gateway
+    /// stores an empty project id for it).
+    @discardableResult
+    func detachFromProject(_ session: SessionInfo) async -> Bool {
+        do {
+            try await client.mutateSession(id: session.id, body: [
+                "project_membership": .object(["state": .string("detached")])
+            ])
+        } catch {
+            lastError = Self.describe(error)
+            return false
+        }
+        applyMembership(sessionID: session.id, projectID: "", cwd: nil)
+        await loadSessions()
+        return true
+    }
+
+    /// Mirror a membership write into the loaded rows, so the list shows the
+    /// new project before the next page lands.
+    private func applyMembership(sessionID: String, projectID: String, cwd: String?) {
+        for index in sessions.indices where sessions[index].id == sessionID {
+            sessions[index].projectID = projectID
+            if let cwd { sessions[index].cwd = cwd }
+        }
+        for index in scopedSessions.indices where scopedSessions[index].id == sessionID {
+            scopedSessions[index].projectID = projectID
+            if let cwd { scopedSessions[index].cwd = cwd }
         }
     }
 

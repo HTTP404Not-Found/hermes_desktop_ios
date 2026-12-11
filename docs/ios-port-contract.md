@@ -60,6 +60,10 @@
    `session_unread`：活動晚於 `last_read_at` 即未讀；NULL＝從未記錄＝已讀，0＝未讀；
    訊息路徑不寫旗標），手機沒有跨對話的 busy→idle 狀態，以刷新時機替代桌面版的暫態邊。
    水位保持與重載都只能在 `finishTurn` 裡發生，沒有 extension 點。
+   **例外（2026-12-11，第十二處）**：C3 觸及 `Core/State/HermesStore.swift`：加入專案清單
+   `projects`／`projectsUnavailable`、`loadProjects`（`projects.list`）、`moveToProject`、
+   `detachFromProject` 與 `applyMembership`。專案清單與移動寫入都住在 store（對話列自帶的
+   `SessionInfo.projectID` 也在模型裡），沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

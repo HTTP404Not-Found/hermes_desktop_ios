@@ -19,12 +19,11 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| C3 | 移到專案 | session-actions-menu.tsx:802-820 | 無 | 未補 |
 | C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 無 | 未補 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
 | C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
 
-調研（2026-12-11）：C3–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C9 已以近似方式補齊（見已補）。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4–C6 仍待移植；C5（拖曳移動）要等 C4 的專案分組有畫面後才有意義，移動本身的寫入已由 C3 備妥。
 
 ## D 設定分頁（阻斷級）
 
@@ -329,4 +328,20 @@ markers（session-unread.ts）。手機沒有跨對話的即時狀態：未讀�
 PATCH 兩方向、標為已讀後新活動重新點亮）。**已知差異**：無即時邊——閒置時完成的列要等
 下次刷新（自身回合結束或抽屜展開）才亮；中斷路徑（cancelStreaming）未掛刷新；
 SessionsListView 分頁未加展開刷新（拉抬更新與 finishTurn 刷新已涵蓋）。型別檢查
+0 errors／22 warnings。
+
+**移到專案（2026-12-11，C3）**：桌面版的對話選單有「移到專案」子選單
+（session-actions-menu.tsx 的 MoveToProjectItems）：挑一個專案，這場對話的工作目錄換成專案的
+根資料夾，並把專案記在對話上。iOS：新檔 `Features/Sessions/HermesProjects.swift`（專案模型
+＋專案清單 sheet）＋ `HermesStore.loadProjects`（`projects.list`）＋ `moveToProject`／
+`detachFromProject`；對話清單的長按選單多了「移到專案」（已經在這個專案的對話與沒有資料夾的
+專案不列出，已經在專案裡的對話可以「移出專案」）。寫入與桌面版同一組：工作目錄用
+`session.workspace.move`（以儲存的對話代號帶新的 cwd）＋ 帶身分的 `session.mutate`
+（sidebar 動作的 `project_membership`：assigned 帶 project_id、detached 不帶；閘道器照
+`parse_project_membership` 驗形狀，未知或已封存的專案回 invalid_project）。假閘道器加上同一條
+線路（projects.list、session.workspace.move、PATCH 的 project_membership 驗形狀與拒絕）；
+`scripts/probe-projects.py` 七項全過（專案清單含已封存、工作目錄移動、歸屬寫入、形狀錯誤
+拒絕、未知專案拒絕、已封存專案拒絕、離開專案）。**已知差異**：桌面版的專案清單來自
+projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專案與其資料夾）——對話列自帶
+`projectID`，分組用不到 lane；桌面版的拖曳（C5）等專案分組的畫面存在才有意義。型別檢查
 0 errors／22 warnings。
