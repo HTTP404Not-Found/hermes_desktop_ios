@@ -346,6 +346,7 @@ struct ChatHomeView: View {
                     ForEach(store.turns) { turn in
                         MessageRow(turn: turn, accent: accent)
                             .id(turn.id)
+                            .modifier(UserRowFrameReporter(turnID: turn.id))
                     }
                     if store.isStreaming {
                         ToolActivityStrip(
@@ -358,6 +359,7 @@ struct ChatHomeView: View {
                     Color.clear.frame(height: 1).id("__bottom__")
                 }
                 .padding(.horizontal, Metrics.gutter)
+                .padding(.trailing, railVisible ? 26 : 0)
                 .padding(.top, 10)
                 .background {
                     // The transcript's own height: it changes only when the
@@ -392,6 +394,25 @@ struct ChatHomeView: View {
             .onPreferenceChange(ThreadViewportHeightKey.self) { height in
                 viewportHeight = height
             }
+            .onPreferenceChange(UserRowFramesKey.self) { frames in
+                userRowFrames = frames
+                updateTimelineActive()
+            }
+            .overlay(alignment: .trailing) {
+                // The desktop's timeline rail: absolute, vertically centred,
+                // capped at half the thread (timeline.tsx). It exists once
+                // there is a user message to navigate.
+                if railVisible {
+                    TimelineRailView(
+                        entries: timelineEntries,
+                        activeIndex: timelineActiveIndex,
+                        accent: accent,
+                        heightCap: viewportHeight > 0 ? viewportHeight * 0.5 : 0
+                    ) { entry in
+                        proxy.scrollTo(entry.id, anchor: .top)
+                    }
+                }
+            }
             .onChange(of: scrollToBottomToken) { _, _ in
                 proxy.scrollTo("__bottom__", anchor: .bottom)
             }
@@ -416,6 +437,42 @@ struct ChatHomeView: View {
 
     /// Where the top of the conversation sits inside the scroll view.
     @State private var topOffset: CGFloat = 0
+    @State private var userRowFrames: [String: CGFloat] = [:]
+    @State private var timelineActiveIndex: Int?
+
+    /// The rail's ticks: one per user message (the desktop derives them the
+    /// same way in thread/timeline.tsx).
+    private var timelineEntries: [TimelineEntry] {
+        TimelineData.entries(from: store.turns)
+    }
+
+    /// The rail shows when it has something to navigate and the appearance
+    /// setting leaves it on (the desktop gates on hideThreadTimeline, whose
+    /// default keeps the rail visible).
+    private var railVisible: Bool {
+        settings.showTimelineRail && !timelineEntries.isEmpty
+    }
+
+    /// The active tick: the last user row at or above the viewport top, the
+    /// first one when none has crossed yet — the rail's approximation of the
+    /// desktop's scroll tracking.
+    private func updateTimelineActive() {
+        let entries = timelineEntries
+        guard !entries.isEmpty else {
+            timelineActiveIndex = nil
+            return
+        }
+        var bestIndex: Int?
+        var bestMinY: CGFloat = -.greatestFiniteMagnitude
+        for (index, entry) in entries.enumerated() {
+            guard let minY = userRowFrames[entry.id], minY <= 4 else { continue }
+            if minY > bestMinY {
+                bestMinY = minY
+                bestIndex = index
+            }
+        }
+        timelineActiveIndex = bestIndex ?? 0
+    }
     /// The transcript's height, which changes when the conversation grows.
     @State private var contentHeight: CGFloat = 0
     /// The transcript's visible height.

@@ -64,6 +64,13 @@ final class AppSettings {
     var showReasoning: Bool {
         didSet { UserDefaults.standard.set(showReasoning, forKey: Keys.showReasoning) }
     }
+    /// The desktop's hideThreadTimeline (Settings → Appearance; store/
+    /// thread-timeline.ts, default false — the rail shows unless hidden):
+    /// the right-edge conversation timeline rail. The desktop stores the
+    /// hide form; the appearance screen keeps the show form, on by default.
+    var showTimelineRail: Bool {
+        didSet { UserDefaults.standard.set(showTimelineRail, forKey: Keys.showTimelineRail) }
+    }
     var keepAwakeWhileStreaming: Bool {
         didSet { UserDefaults.standard.set(keepAwakeWhileStreaming, forKey: Keys.keepAwake) }
     }
@@ -106,6 +113,7 @@ final class AppSettings {
         static let streamToolOutput = "hermes.streamToolOutput"
         static let reactions = "hermes.reactions"
         static let showReasoning = "hermes.showReasoning"
+        static let showTimelineRail = "hermes.showTimelineRail"
         static let keepAwake = "hermes.keepAwake"
         static let textSize = "hermes.textSize"
     }
@@ -135,6 +143,7 @@ final class AppSettings {
         streamToolOutput = d.object(forKey: Keys.streamToolOutput) as? Bool ?? true
         reactionsEnabled = d.object(forKey: Keys.reactions) as? Bool ?? false
         showReasoning = d.object(forKey: Keys.showReasoning) as? Bool ?? true
+        showTimelineRail = d.object(forKey: Keys.showTimelineRail) as? Bool ?? true
         keepAwakeWhileStreaming = d.object(forKey: Keys.keepAwake) as? Bool ?? true
         textSize = TextSize(rawValue: d.string(forKey: Keys.textSize) ?? "medium") ?? .medium
     }

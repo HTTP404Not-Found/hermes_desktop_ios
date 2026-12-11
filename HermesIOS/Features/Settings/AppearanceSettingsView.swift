@@ -16,6 +16,7 @@ struct AppearanceSettingsView: View {
             canvasSection
             reactionsSection
             reasoningSection
+            timelineSection
             textSection
         }
         .listStyle(.insetGrouped)
@@ -127,6 +128,19 @@ struct AppearanceSettingsView: View {
             SettingsSectionLabel(title: "訊息")
         } footer: {
             Text("回答過程中的推理摘要（「思考過程」區塊）。關閉後推理仍會記錄，只是不顯示。")
+        }
+    }
+
+    private var timelineSection: some View {
+        Section {
+            Toggle("顯示時間軸軌", isOn: Binding(
+                get: { settings.showTimelineRail },
+                set: { settings.showTimelineRail = $0 }
+            ))
+        } header: {
+            SettingsSectionLabel(title: "畫面")
+        } footer: {
+            Text("對話右側邊緣的導覽列（時間軸軌），點一下可跳轉到該則訊息。關閉後不再顯示。")
         }
     }
 

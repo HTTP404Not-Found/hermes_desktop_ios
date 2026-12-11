@@ -7,7 +7,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| A5 | 時間軸軌（timeline rail）跳轉 | thread/timeline-rail.tsx:67-250 | 無 | 未補 |
 
 
 ## B 聊天區（表現不同）
@@ -203,3 +202,23 @@ summarizeShellCommand 簡化為指令首行；live 單行 ticker 未移植（Too
 即時旁白）；representedByApproval／recordView／showToolActivity 設定（display.tool_progress）
 ／silent 工具（todo 桌面版 hoist 到面板）未移植；展開狀態是 app 工作階段的 @State
 （桌面版持久化到 store）。型別檢查 0 errors／22 warnings。
+
+**時間軸軌（2026-12-11，A5）**：新檔 `Features/Chat/ThreadTimeline.swift` —
+桌面版 thread/timeline.tsx＋timeline-rail.tsx＋timeline-data.ts 的鏡像。`TimelineData`
+（純函式：user 訊息派生 TimelineEntry；空白合併、超過 120 字以 … 結尾；跳過空文字與
+整列的 `[IMPORTANT: Background process …]` 背景程序通知＝PROCESS_NOTIFICATION_RE）。
+`TimelineRailView`：右緣覆蓋、垂直置中，高度 min(n×7pt、畫面一半)＝桌面版
+min(entries×0.4375rem, 50%)；tick＝8×1pt Capsule，非作用 textTertiary 0.65、
+作用 accent 色；點一下跳到該則訊息（scrollTo .top）；long-press 選單顯示
+preview＝hover tooltip 的手機對應；軌道自動把作用中的 tick 帶進視野。
+ChatHomeView 接線：user 列經 UserRowFrameReporter 回報座標（錨點 preference，
+桌面版用自己的方式做同一類量測）；作用 tick＝最後一個越過視口頂端的 user 列、
+皆未越線時取第一列（桌面版規則的近似）；軌道可見時轉錄內容加 26pt 右內距讓
+內容避開軌道。**顯示設定**：外觀頁「顯示時間軸軌」開關（`AppSettings.showTimelineRail`，
+預設開＝桌面版 hideThreadTimeline 預設 false 的 show 形式；桌面版 store/thread-timeline.ts、
+外觀設定 UI「隱藏對話時間軸列」與 timeline.tsx 的 gate 都有對應），gate 軌道與右內距。
+型別檢查 0 errors／22 warnings。**未移植（已知差異）**：EARLIER_TIMELINE_ID
+「顯示更早」tick 與分頁整合（「顯示更早的訊息」按鈕已涵蓋）、hover 時 bar 的粗細
+變化（timelineBarWidth，手機無 hover）、busy 動畫、keyboard 導航（桌面版
+ArrowUp/Down/Home/End）、virtualizer（iOS 用 LazyVStack）、桌面版 activeIndex
+的精細規則（以「越過頂端最後一列」近似）。
