@@ -267,9 +267,15 @@ struct ToolCallFeed: View {
 
     @ViewBuilder
     private func row(_ call: HermesToolCall) -> some View {
-        ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
-        if let result = turn.toolResults[call.id] {
-            ToolResultView(result: result)
+        if let info = AgentDelivery.info(call: call, result: turn.toolResults[call.id]) {
+            // A delivery command leaves a receipt, not a terminal row (the
+            // desktop's AgentDeliveryNotice).
+            AgentDeliveryNotice(info: info)
+        } else {
+            ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
+            if let result = turn.toolResults[call.id] {
+                ToolResultView(result: result)
+            }
         }
     }
 }
@@ -346,9 +352,13 @@ struct ToolRunGroupView: View {
 
             if expanded {
                 ForEach(calls) { call in
-                    ToolCallCard(call: call, accent: accent, output: results[call.id])
-                    if let result = results[call.id] {
-                        ToolResultView(result: result)
+                    if let info = AgentDelivery.info(call: call, result: results[call.id]) {
+                        AgentDeliveryNotice(info: info)
+                    } else {
+                        ToolCallCard(call: call, accent: accent, output: results[call.id])
+                        if let result = results[call.id] {
+                            ToolResultView(result: result)
+                        }
                     }
                 }
             }

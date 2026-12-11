@@ -24,6 +24,11 @@ struct MessageRow: View {
             case .user:
                 if turn.isContentRefused {
                     contentRefusedTurn
+                } else if let signature = AgentMessageSignature.parse(turn.text) {
+                    // An agent's message arrives on the user role, but it is
+                    // not the human speaking: it renders as a compact
+                    // attributed notice (the desktop's AgentMessageNote).
+                    AgentMessageNote(sender: signature.sender, text: signature.body)
                 } else {
                     userTurn
                         .modifier(MessageActionMenu(turn: turn, promptPin: promptPin))

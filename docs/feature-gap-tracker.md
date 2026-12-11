@@ -14,7 +14,6 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
-| B9 | 子代理交付通知 | thread/agent-delivery.tsx:153-170 | 無 | 未補 |
 
 ## C 側邊欄／會話管理（阻斷級）
 
@@ -235,3 +234,16 @@ user-message-root 帶 data-prompt-unpinned 且不跑 clip）。iOS：新檔 `Fea
 逐捲動影格寫 --sticky-prompt-clip 與邊緣淡出（--sticky-prompt-edge，MIN_EDGE_VISIBLE_PX）；
 desktop classic shell 一律釘選（$promptPinActive 只在 redesigned shell 聽 toggle），
 iOS 一律走可切換的行為。型別檢查 0 errors／22 warnings。
+**子代理交付通知（2026-12-11，B9）**：新檔 `Features/Chat/AgentDelivery.swift` — 桌面版
+agent-delivery.tsx＋user-message.tsx 的 AGENT_MESSAGE_RE 鏡像。`AgentMessageSignature.parse`
+（解析代理簽署的三種形式：Message from 🤖 <sender>、@handle(@connection)、
+[Message from agent 'x']，取寄件者、handle 與內文）：使用者角色的列若是代理簽署，就不再畫成
+藍色氣泡，而是置中的小字通知「來自 <sender> 的訊息」＋可展開的內容（桌面版 AgentMessageNote；
+iOS 沒有 profiles.get_asset 的頭像解析，用 🤖 圖示）。`AgentDelivery`（投遞指令偵測：
+hermes -p <target> chat … -q "Message from …"；回覆取 output、JSON 包裝時解開、去掉
+session_id 行）：終端機列若是投遞指令，改畫收據「正在傳訊給 <target>…」／「已傳訊給 <target>」
+＋「來自 <target> 的訊息」可展開內容（桌面版 AgentDeliveryNotice）；失敗的投遞仍走一般工具列。
+兩條 regex 以桌面版測試案例驗證（agent-delivery.test.tsx 的投遞案例 6 筆、簽署案例 4 筆全過）。
+桌面版這些文案是硬編碼英文，iOS 依 UI 文案要求用繁中。**未移植（已知差異）**：代理頭像
+（profiles.get_asset 頭像解析）、assistant-message 的 dispatchedTo（桌面版在我們主動投遞給該
+代理時隱藏助理列的署名——iOS 的助理列本來就不顯示署名）。型別檢查 0 errors／22 warnings。
