@@ -26,6 +26,10 @@ struct Composer: View {
     @State private var showFilePicker = false
     @State private var showTerminalPaste = false
     @State private var showCamera = false
+    // The queue panel: the messages waiting behind the running turn.
+    @State private var showQueueSheet = false
+    // The queued row the composer took back, so the strip can say so.
+    @State private var queueEditingID: String?
 
     var body: some View {
         VStack(spacing: 8) {
@@ -39,6 +43,9 @@ struct Composer: View {
             if !store.pendingImages.isEmpty || !store.pendingFiles.isEmpty {
                 pendingAttachments
             }
+            if !store.queuedPrompts.isEmpty {
+                queueStrip
+            }
             card
             modelRow
         }
@@ -50,6 +57,72 @@ struct Composer: View {
             // transcript never shows through it.
             Palette.canvas.opacity(0.94).ignoresSafeArea(edges: .bottom)
         }
+        .sheet(isPresented: $showQueueSheet) {
+            ComposerQueueSheet { entry in
+                queueEditingID = entry.id
+            }
+            // The desktop keeps the queue in the status stack above the
+            // composer (composer/index.tsx:1459-1471); on a phone the panel
+            // is a sheet, so it wants a medium detent over the composer.
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    /// The queued turn, next to the input.
+    ///
+    /// The desktop shows the head queued prompt above the composer card
+    /// (apps/desktop/src/app/chat/composer/portal/portal-composer.tsx:116-143)
+    /// under the label queuedForRun ("已排隊 · 本輪結束後傳送",
+    /// apps/desktop/src/i18n/portal-composer-copy.ts:263), and the whole list
+    /// in the status stack above the composer
+    /// (apps/desktop/src/app/chat/composer/index.tsx:1459-1471). The phone
+    /// puts the list in a sheet, so this strip is the way into it.
+    private var queueStrip: some View {
+        Button {
+            showQueueSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Image(systemName: "tray.full")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.textTertiary)
+                    Text("已排隊 · 本輪結束後傳送")
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                    Spacer(minLength: 8)
+                    // The desktop section label: "N 個排隊中"
+                    // (i18n/zh-hant_chat.ts:146).
+                    Text("\(store.queuedPrompts.count) 個排隊中")
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textTertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.textTertiary)
+                }
+                if queueEditingID != nil {
+                    // The phone can bring the text back but not replace the
+                    // queued copy (the gateway FIFO keeps it), so the user
+                    // has to know the words will run twice.
+                    Text("已帶回輸入框；閘道器裡排隊的那一份仍會在回合結束後送出。")
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background {
+                RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                    .fill(Palette.sunken)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+                    .strokeBorder(Palette.separator, lineWidth: Metrics.hairline)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("開啟佇列面板")
     }
 
     // MARK: - Pieces

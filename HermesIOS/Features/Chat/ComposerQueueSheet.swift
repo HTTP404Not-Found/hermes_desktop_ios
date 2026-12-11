@@ -4,36 +4,49 @@ import SwiftUI
 // MARK: - Models
 
 /// A message waiting behind the running turn.
+///
+/// The desktop's row is a `QueuedPromptEntry`
+/// (apps/desktop/src/store/composer-queue.ts), keyed by the admission id the
+/// gateway hands back. The phone keeps only the text
+/// (HermesStore.queuedPrompts, HermesStore.swift:137-142), so a row here is
+/// identified by its text and its place among texts that read the same.
 struct QueuedMessage: Identifiable, Hashable {
-    var id: String = UUID().uuidString
+    var id: String
     var text: String
+    /// The desktop's row carries the attachments that ride the queued turn
+    /// (queue-panel.tsx:77). The phone queues text only
+    /// (HermesStore.swift:2233-2237), so this stays empty.
     var attachmentCount: Int = 0
-    var createdAt: Date = Date()
-    /// The desktop marks a queued row that is currently being edited in the
+    /// The desktop marks the queued row that is currently being edited in the
     /// composer, so the user can see where the message went.
     var isEditing: Bool = false
 }
 
 /// A prompt that was lost — the turn it belonged to died before it could run.
+///
+/// The desktop's lost turn is a server row the owner recovered as `unknown`
+/// (queue-panel.tsx:87-89); the phone has no server fanout yet, so nothing
+/// fills this in until the store can read the gateway's queue.
 struct LostTurn: Identifiable, Hashable {
     var id: String = UUID().uuidString
     var text: String
     var reason: String
 }
 
-/// The FIFO of messages waiting behind a running turn.
+/// The panel's own state: what the mirror cannot say.
 @Observable
 final class ComposerQueueModel {
-    var entries: [QueuedMessage] = []
     var lostTurn: LostTurn?
-    /// The desktop parks the queue when the turn is explicitly stopped.
+    /// The desktop parks the queue when the turn is explicitly stopped
+    /// (use-composer-queue.ts:160-164). The phone's stop does not ask the
+    /// gateway to hold its queue (HermesStore.swift:1474-1478), so this stays
+    /// false until the store sends `hold_queue`.
     var isPaused: Bool = false
-    var isLoading: Bool = false
     var errorMessage: String?
+    /// A warning the panel shows on top of the list.
+    var notice: String?
+    /// The row the composer is editing right now.
     var editingID: String?
-
-    var count: Int { entries.count }
-    var isEmpty: Bool { entries.isEmpty }
 
     func beginEditing(_ entry: QueuedMessage) {
         editingID = entry.id
@@ -42,67 +55,75 @@ final class ComposerQueueModel {
     func endEditing() {
         editingID = nil
     }
-
-    func remove(_ entry: QueuedMessage) {
-        entries.removeAll { $0.id == entry.id }
-        if editingID == entry.id { editingID = nil }
-    }
-
-    func moveToFront(_ entry: QueuedMessage) {
-        entries.removeAll { $0.id == entry.id }
-        entries.insert(entry, at: 0)
-    }
 }
 
 // MARK: - Sheet
 
 /// The messages stacked up behind the running turn.
 ///
-/// Present it with `.sheet { ComposerQueueSheet(queue: queue) }` — on a phone
-/// it wants a medium detent so the composer stays visible underneath.
+/// The desktop keeps this list in the composer's status stack
+/// (apps/desktop/src/app/chat/composer/index.tsx:1459-1471 →
+/// queue-slot.tsx:71-157 → queue-panel.tsx). The phone puts it in a sheet over
+/// the composer: the composer shows the count and the head prompt, this sheet
+/// shows every queued message.
+///
+/// Present it with `.sheet { ComposerQueueSheet() }` — on a phone it wants a
+/// medium detent so the composer stays visible underneath.
 struct ComposerQueueSheet: View {
-    @State private var localQueue = ComposerQueueModel()
-
-    var queue: ComposerQueueModel?
-    var onEdit: (QueuedMessage) -> Void = { _ in }
-    var onSendNow: (QueuedMessage) -> Void = { _ in }
-    var onDelete: (QueuedMessage) -> Void = { _ in }
-    var onDiscardLostTurn: (LostTurn) -> Void = { _ in }
-
-    var body: some View {
-        ComposerQueueBody(
-            queue: queue ?? localQueue,
-            onEdit: onEdit,
-            onSendNow: onSendNow,
-            onDelete: onDelete,
-            onDiscardLostTurn: onDiscardLostTurn
-        )
-    }
-}
-
-// MARK: - Body
-
-private struct ComposerQueueBody: View {
-    @Bindable var queue: ComposerQueueModel
-
-    var onEdit: (QueuedMessage) -> Void
-    var onSendNow: (QueuedMessage) -> Void
-    var onDelete: (QueuedMessage) -> Void
-    var onDiscardLostTurn: (LostTurn) -> Void
-
+    @Environment(HermesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var model = ComposerQueueModel()
+    /// The rows whose preview is expanded (the desktop's `expandedIds`,
+    /// queue-panel.tsx:55-69).
+    @State private var expandedIDs: Set<String> = []
+    /// The row the composer took back, so the composer can say so.
+    var onEdit: (QueuedMessage) -> Void = { _ in }
+
+    /// The phone's mirror of the gateway's queue, oldest first.
+    ///
+    /// The mirror is a flat list of texts (HermesStore.queuedPrompts), so a
+    /// row's identity is its text and its place among texts that read the
+    /// same: the desktop keys rows by the admission id the gateway hands back
+    /// (use-composer-queue.ts:212-230) and the phone keeps none.
+    private var entries: [QueuedMessage] {
+        var seen: [String: Int] = [:]
+        return store.queuedPrompts.map { text in
+            let occurrence = seen[text, default: 0]
+            seen[text] = occurrence + 1
+            return QueuedMessage(id: "\(occurrence)-\(text)", text: text)
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if let error = queue.errorMessage {
+                if let error = model.errorMessage {
                     InlineBanner(kind: .error, title: "操作失敗", message: error)
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
 
-                if queue.isPaused {
+                if let notice = model.notice {
+                    InlineBanner(kind: .warning, title: "注意", message: notice)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+
+                // The gateway is away: the mirror may be behind the queue.
+                if !store.isSocketConnected && !store.queuedPrompts.isEmpty {
+                    InlineBanner(
+                        kind: .warning,
+                        title: "閘道器連線已中斷",
+                        message: "佇列清單可能不是最新的。"
+                    )
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+
+                if model.isPaused {
                     InlineBanner(
                         kind: .warning,
                         title: "排隊已暫停",
@@ -113,44 +134,19 @@ private struct ComposerQueueBody: View {
                     .listRowSeparator(.hidden)
                 }
 
-                if let lost = queue.lostTurn {
+                if let lost = model.lostTurn {
                     lostTurnSection(lost)
                 }
 
                 sectionHeader
 
-                if queue.isLoading {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("正在讀取排隊…")
-                            .font(Typo.meta)
-                            .foregroundStyle(Palette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 12)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                } else if queue.isEmpty {
+                if store.queuedPrompts.isEmpty && !store.isSocketConnected {
+                    loadingState
+                } else if entries.isEmpty {
                     emptyState
                 } else {
-                    ForEach(queue.entries) { entry in
+                    ForEach(entries) { entry in
                         queueRow(entry)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    delete(entry)
-                                } label: {
-                                    Label("刪除", systemImage: "trash")
-                                }
-                            }
-                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                Button {
-                                    sendNow(entry)
-                                } label: {
-                                    Label("立即送出", systemImage: "paperplane.fill")
-                                }
-                                .tint(Primitive.blue)
-                            }
                     }
                 }
             }
@@ -171,12 +167,15 @@ private struct ComposerQueueBody: View {
 
     // MARK: Pieces
 
+    /// The desktop's section header: the count of what is waiting
+    /// (`queued(count)` = "N 個排隊中", i18n/zh-hant_chat.ts:146) and the
+    /// paused wording beside it (`queuedPaused`, zh-hant_chat.ts:147).
     private var sectionHeader: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("已排隊 (\(queue.count))")
+            Text("已排隊 (\(entries.count))")
                 .sectionLabel()
             Spacer(minLength: 8)
-            if queue.count > 0 {
+            if !entries.isEmpty {
                 Text("依序送出")
                     .font(Typo.micro)
                     .foregroundStyle(Palette.textTertiary)
@@ -223,8 +222,7 @@ private struct ComposerQueueBody: View {
                 systemImage: "trash",
                 accent: Palette.danger
             ) {
-                onDiscardLostTurn(lost)
-                queue.lostTurn = nil
+                model.lostTurn = nil
             }
         }
         .padding(14)
@@ -241,15 +239,27 @@ private struct ComposerQueueBody: View {
         .listRowSeparator(.hidden)
     }
 
+    /// One queued message.
+    ///
+    /// The desktop's row is a `StatusRow`: a comment glyph, the preview text
+    /// clamped to two lines, the attachment and editing notes underneath, and
+    /// the expand / edit / send / delete actions on the trailing side
+    /// (queue-panel.tsx:94-163). The phone shows the same content in a card.
     private func queueRow(_ entry: QueuedMessage) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.textTertiary)
+                    .frame(width: 18, height: 18)
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(entry.text)
                         .font(Typo.callout)
                         .foregroundStyle(Palette.textPrimary)
-                        .lineLimit(2)
+                        .lineLimit(isExpanded(entry) ? nil : 2)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 6) {
                         if entry.attachmentCount > 0 {
@@ -259,9 +269,9 @@ private struct ComposerQueueBody: View {
                                 tint: Palette.textSecondary
                             )
                         }
-                        if entry.isEditing {
+                        if model.editingID == entry.id {
                             TagPill(
-                                text: "正在編輯中",
+                                text: "在輸入框中編輯",
                                 systemImage: "pencil",
                                 tint: Primitive.blue
                             )
@@ -273,6 +283,28 @@ private struct ComposerQueueBody: View {
             }
 
             HStack(spacing: 8) {
+                // A long preview may still hide part of it — the desktop
+                // offers an in-place expand/collapse (#45664, queue-panel.tsx:39).
+                if canExpand(entry) {
+                    Button {
+                        toggleExpanded(entry)
+                    } label: {
+                        Label(
+                            isExpanded(entry) ? "收起" : "展開",
+                            systemImage: "chevron.down"
+                        )
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background {
+                            RoundedRectangle(cornerRadius: Metrics.radiusChip, style: .continuous)
+                                .fill(Palette.fill8)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     edit(entry)
                 } label: {
@@ -288,37 +320,7 @@ private struct ComposerQueueBody: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    sendNow(entry)
-                } label: {
-                    Label("立即送出", systemImage: "paperplane.fill")
-                        .font(Typo.micro)
-                        .foregroundStyle(Primitive.blue)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background {
-                            RoundedRectangle(cornerRadius: Metrics.radiusChip, style: .continuous)
-                                .fill(Primitive.blue.opacity(0.12))
-                        }
-                }
-                .buttonStyle(.plain)
-
                 Spacer(minLength: 0)
-
-                Button {
-                    delete(entry)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.danger)
-                        .frame(width: 34, height: 30)
-                        .background {
-                            RoundedRectangle(cornerRadius: Metrics.radiusChip, style: .continuous)
-                                .fill(Palette.danger.opacity(0.10))
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("刪除這則訊息")
             }
         }
         .padding(12)
@@ -339,24 +341,32 @@ private struct ComposerQueueBody: View {
             } label: {
                 Label("移到輸入列編輯", systemImage: "pencil")
             }
-            Button {
-                sendNow(entry)
-            } label: {
-                Label("立即送出", systemImage: "paperplane.fill")
-            }
-            Button(role: .destructive) {
-                delete(entry)
-            } label: {
-                Label("刪除", systemImage: "trash")
-            }
         }
+    }
+
+    private var loadingState: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("正在連接閘道器…")
+                .font(Typo.meta)
+                .foregroundStyle(Palette.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     private var emptyState: some View {
         EmptyStateView(
             systemImage: "tray",
             title: "沒有排隊的訊息",
-            message: "當你在一個回合進行中送出訊息，它們會排在這裡等待。"
+            // The phone queues through its own slash command
+            // (HermesStore.queueTurn, HermesStore.swift:2208-2222); the
+            // desktop queues from the composer while a turn runs
+            // (busy-submit-state.ts:44-49).
+            message: "用 /queue 指令排入的訊息會排在這裡，等這一輪結束後依序送出。"
         )
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowBackground(Color.clear)
@@ -365,18 +375,38 @@ private struct ComposerQueueBody: View {
 
     // MARK: Actions
 
+    /// Bring a queued message back into the composer.
+    ///
+    /// The desktop's `beginQueuedEdit` loads the entry into the composer and
+    /// keeps the edit open until it is saved or cancelled
+    /// (use-composer-queue.ts:212-230). The phone can only do the first half:
+    /// the queued copy lives in the gateway's FIFO and the phone keeps no
+    /// admission id to replace it (`prompt.replace_queued`,
+    /// discard-lost-prompt.ts:80-94), so the text comes back as a copy — the
+    /// queued copy still runs when the turn ends.
     private func edit(_ entry: QueuedMessage) {
-        queue.beginEditing(entry)
+        store.draft = entry.text
+        model.beginEditing(entry)
+        model.notice = "已帶回輸入框。閘道器裡排隊的那一份仍會在回合結束後送出。"
         onEdit(entry)
     }
 
-    private func sendNow(_ entry: QueuedMessage) {
-        onSendNow(entry)
-        queue.moveToFront(entry)
+    /// A preview long enough (or multiline enough) that two lines may still
+    /// hide part of it — the desktop offers an expand/collapse then
+    /// (queue-panel.tsx:39).
+    private func canExpand(_ entry: QueuedMessage) -> Bool {
+        entry.text.count > 140 || entry.text.contains("\n")
     }
 
-    private func delete(_ entry: QueuedMessage) {
-        onDelete(entry)
-        queue.remove(entry)
+    private func isExpanded(_ entry: QueuedMessage) -> Bool {
+        expandedIDs.contains(entry.id)
+    }
+
+    private func toggleExpanded(_ entry: QueuedMessage) {
+        if expandedIDs.contains(entry.id) {
+            expandedIDs.remove(entry.id)
+        } else {
+            expandedIDs.insert(entry.id)
+        }
     }
 }

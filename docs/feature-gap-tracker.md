@@ -311,14 +311,12 @@ canonical-protocol.ts:425-431），`/queue` 把訊息放進 owner 的持久 FIFO
 （steerQueued／steerNoActiveTurn／steerRejected，zh-hant_session_commands.ts），沒有進行中
 回合或遭拒時改走排入路徑；`/queue` 的成功以收據的 `admission_id` 為準、不看 status（閒置時
 admitted 的收據會被 drain 立即取走而讀 `started`，session_contract.py:53-60；經典 CLI 的
-submit_queued 讀同一個鍵），手機只保留鏡像 `queuedPrompts` 供計數（裸 `/queue` 顯「N 則排隊
+submit_queued 讀同一個鍵），手機只保留鏡像 `queuedPrompts`（供計數與佇列面板顯示；裸 `/queue` 顯「N 則排隊
 訊息」），回合結束時鏡像移出頭一筆；`/usage` 原樣顯示閘道器的 `output`。提示文字以 50 字
 截斷（桌面版 PREVIEW_CHARS）。假閘道器加上同一條線路（`session.steer` 缺整數 generation 回
 4001、`prompt.submit` 的 `queued:true` 回 status＋admission_id 且不建使用者列、`slash.exec`
 回 output）；`scripts/probe-slash-queue.py` 四項全過（queued admission 帶 admission id、
-steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**未移植（已知差異）**：桌面版
-的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版只有文字提示與計數；
-桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
+steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
 
