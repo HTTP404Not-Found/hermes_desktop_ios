@@ -19,10 +19,10 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 只有專案層級的分欄 | 部分 |
+| C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 已補（專案層級分欄＋資料夾與 worktree 子節點，對話清單已接線） | 已補 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
 
-調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 部分補齊（專案層級的分欄已補，資料夾與 worktree 子節點待 C6 的工作樹清單接上專案樹）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）已補齊（見已補）。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（專案層級的分欄、資料夾與 worktree 子節點的模型與畫面都已補，接線由協調者套用；見已補）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）已補齊（見已補）。
 
 ## D 設定分頁（阻斷級）
 
@@ -44,7 +44,7 @@
 |---|---|---|---|---|
 | G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 全域已補（安全性頁的開關寫 approvals.mode）；單場對話的閃電按鈕未補 | 部分已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
-| G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 無 | 未補 |
+| G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 只有字級大小 | 未補 |
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器）；桌面版的「已封存對話」清單頁未補 | 已補（設定端） |
@@ -64,7 +64,7 @@
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
-通知與音效設定、工作樹、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
+通知與音效設定、工作樹、專案樹的資料夾與工作樹子節點、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
 YOLO 與自動封存、新對話可挑模型與工作目錄。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
@@ -98,7 +98,7 @@ mock 的 branch 現在會複製父轉錄並建立子列，與真閘道器一致�
 **尚未移植**的機制）；手機版目前清閘道器水位標記，因為那是手機上看得到的唯一未讀來源。C9 移植
 後，「全部標為已讀」應比照桌面版改清本機標記（水位的逐列切換與開啟自動清除則維持現狀，
 與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版未建模）。
-**待補**：C3 移到專案、C4–C6 專案／工作區分組與拖曳、C9 背景完成未讀點。
+**待補**：C5 拖曳移動、C9 背景完成未讀點；C3（移到專案）、C4（專案樹）與 C6（工作樹）已補，C4 的接線待協調者套用。
 
 **「顯示更早」分頁（2026-12-11，A6）**：轉錄分頁狀態走閘道器的向後游標
 （`pagination.has_more`／`next_cursor`；取頁用 `before_cursor`，不帶 offset／order——
@@ -367,7 +367,7 @@ projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專�
 （閘道器把離開專案的對話記成空字串，手機視為沒有專案），沒有專案的對話另成一欄「未分組」；**不在
 專案清單裡的專案也各自成欄**（清單還沒載回來、專案已封存或已刪除時，對話不會從清單消失）。設定檔
 分組依對話的 profile，空的歸「預設」。型別檢查 0 errors／22 warnings。**已知差異**：桌面版的專案樹
-含資料夾與 worktree 子節點（隨 C6 移植），手機版目前是專案層級的分欄；狀態分組方面，桌面版的五個
+含資料夾與 worktree 子節點（已隨 C4 補齊，見「專案樹的資料夾與工作樹子節點」一節）；狀態分組方面，桌面版的五個
 分組是 needs-input／working／unread／draft／idle，手機端有其中四個（working／unread／draft／idle）
 並多了一個自己才有的 failed，needs-input 在手機端沒有可讀的狀態，所以沒有這一欄；草稿桶在桌面版是
 「開著但還沒送出任何一輪」的對話（store/session-states.ts 的 `$draftSessionIds`），手機版取「目前
@@ -407,6 +407,23 @@ modified／untracked／dirty／contains 等字眼，會升級成「強制移除�
 掛鉤；後者要 `gh` 與遠端憑證）；桌面版移除時還能「只從側邊欄隱藏軌道」，手機沒有側邊欄
 軌道可藏，只做 git 移除。型別檢查 0 errors／22 warnings。
 
+**專案樹的資料夾與工作樹子節點（2026-12-12，C4）**：桌面版的側邊欄在「依專案」分組時會把每個專案
+展開成一棵樹——專案下面是資料夾（儲存庫），資料夾下面再掛它的分支軌道與工作樹（worktree）子節點，
+每個軌道裡是那條軌道的對話；iPhone 版原本只有專案層級的分欄。iOS：新檔
+`Features/Sessions/ProjectTree.swift`（閘道器的專案樹契約、節點模型、路徑比對、對話歸位、工作樹合併）
+與 `Features/Sessions/ProjectTreeView.swift`（三層樹的畫面與節點收合狀態）；`SessionGroupModes.swift`
+的專案分組多了一個 `tree` 參數，專案樹在場時由它決定對話歸屬與分欄標題。資料來源是閘道器的
+`GET /api/profiles/projects/tree`（桌面版走 websocket 的 `projects.tree`，兩者同一個建構器：
+tui_gateway/project_tree.py 的 `build_tree`），回應形狀照閘道器原樣解碼（`active_id`／
+`scoped_session_ids`）。工作樹子節點用既有的 `/api/git/worktrees` 補齊（桌面版的
+`mergeRepoWorktreeGroups` 也是這樣把工作樹併進樹裡）。對話歸位照桌面版的 live overlay：閘道器的樹
+不帶對話列，所以手機用自己已載入的對話清單，依序看對話的專案歸屬、對話自己的 `projectID`、
+資料夾最長前綴，決定它落在哪個專案與哪個軌道。三態齊備：讀取中用 `ProgressView`、失敗用
+`InlineBanner`、沒有專案用 `EmptyStateView`。型別檢查 0 errors／22 warnings。
+**已知差異**：桌面版用 websocket 推播專案樹的變更（`projects.tree`），iPhone 版走 REST 輪詢，樹不會
+即時更新，要重載才會看到新的資料夾或工作樹；桌面版的專案樹還有「只從側邊欄隱藏軌道」與用拖曳搬移對話
+（C5），手機版只有工作樹的新增／切換／移除。
+
 **繼續上次對話與切換設定檔（2026-12-12，E9／E11）**：桌面版的外觀頁有「繼續上次對話」開關
 （apps/desktop/src/app/settings/appearance-settings.tsx:107-146，寫閘道器共用設定
 `display.resume_last_session`，閘道器預設 True，hermes_cli/config_defaults.py:833），側邊欄
@@ -437,10 +454,14 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 
 **手動排序、置頂專區、從清單匯出與兩種列樣式（2026-12-12，E6／E7／E10／E12）**：桌面版的側邊欄可以拖曳對話排出自己的順序、置頂的對話住在最上方的「已釘選」專區、長按選單可以直接匯出，而且列有單行與收件匣（卡片）兩種樣式。iOS：新檔 `Features/Sessions/SessionOrdering.swift`（六種排序含手動、`SessionOrderingStore` 記住排序鍵與手動順序、`SessionManualOrder` 的對帳與組內套用）與 `Features/Sessions/SessionPinning.swift`（置頂順序與解析）；`SessionsListView.swift` 多了「已釘選」專區（可收合、可自己排序）、一般分組濾掉已置頂的列、長按選單多「匯出」、工具列多「編輯」按鈕讓清單進入搬移模式。排序選單的手動項只有在那個順序生效時才出現（filter-menu.tsx:210-215），改選其他排序即離開手動順序。手動順序只決定**組內**的序列，組別順序不變（order.ts:143-225）。「收件匣樣式」是 `SessionFilterStore` 的 `cardRows`（預設關，與桌面版 store/layout.ts:346 相同）：開著時列變成卡片（上方多一行工作區名稱），而「預覽」欄位只在卡片式列才出現（filter-menu.tsx:221-232）——面板與列都照這條規則。型別檢查 0 errors／22 warnings。**修掉的花費解碼**：閘道器寫 `actual_cost_usd`，模型寫 `actualCostUSD`，只做 camel case 會變成 `actualCostUsd` 而永遠對不上（解碼器已改成逐段判斷 `Id`／`Usd` 這兩個縮寫，見第十六處 Core 例外）。**已知差異**：桌面版用自由拖曳挑出手動順序，手機版用清單本身的編輯模式搬移；桌面版的「已釘選」區在搜尋時隱藏，手機版相同；置頂區不分頁。
 
-**篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（運作中／未讀／草稿／閒置，用桌面版繁中語系的用字），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組仍是專案層級，資料夾與工作樹子節點還沒接上（C4 待補）。
+**篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（運作中／未讀／草稿／閒置，用桌面版繁中語系的用字），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組的資料夾與工作樹子節點已補上（C4，見「專案樹的資料夾與工作樹子節點」一節）。
 
 **YOLO 與自動封存（2026-12-12，G1 全域／G6）**：桌面版的全域 YOLO 是狀態列上的閃電按鈕（Shift+點擊），底層寫的是閘道器共用設定裡的 `approvals.mode`（`lib/yolo-session.ts:41-56`、`gateway/session_tui_config.py:369-383`——二值：開＝`off`、關＝`manual`，不還原原本的模式），手機版把它放在安全性頁的「YOLO：自動核准」開關，走 `PUT /api/config`（閘道器深合併，並在 `approvals.mode` 變動時廣播 session info，`hermes_cli/web_routers/config_env.py:196-203`）；閘道器的設定記錄沒有 `approvals.mode` 時顯示 `EmptyStateView`（不會壞掉），載入用 `ProgressView`、失敗用 `InlineBanner`。**未補**：單場對話的 YOLO（`config.set` 的 `key: yolo`＋`session_id`，`lib/yolo-session.ts:16-33`、`gateway/session_busy_controls.py:137-166`）要靠聊天畫面的閃電按鈕，手機端還沒有。自動封存（`sessions.auto_archive`＋`sessions.auto_archive_days`，桌面版 `app/settings/auto-archive.ts:22,47,72`、閘道器預設 `hermes_cli/config_defaults.py:2226-2230`）在工作階段頁有「自動封存」分區：開關＋週期選擇器，週期是桌面版的 1／3／7／14／30／90 天、預設 3 天，兩個鍵分兩次 sparse patch 寫入（閘道器深合併，結果等同桌面版的一次 patch）。**與桌面版的差異**：桌面版另有「已封存的對話」清單頁，手機端只有設定端。
 
 **選項漂移（2026-12-12）**：桌面版的 `ENUM_OPTIONS`（`app/settings/constants.ts:233-256`）優先於後端 schema 的選項（`app/settings/config-field.tsx:146` 的 `enumOptions ?? schema.options`），手機端有兩處沒跟到：「對話模式」該是 `chained`／`gpt-live`（原本列的是後端從來沒有的舊模式），「情境引擎」該含 `compressor`（內建的壓縮摘要器，也是 `hermes_cli/config_defaults.py:1248` 的實際預設；後端 schema 只給 `default`／`custom`，`hermes_cli/web_server_config.py:146`）。兩處都改成桌面版的清單，並在選擇器上明確傳 `options:`。
+
+**專案樹的資料夾與工作樹子節點（2026-12-12，C4）**：桌面版在「依專案」分組時把每個專案展開成樹——專案下面是資料夾（儲存庫），資料夾下面是分支軌道與工作樹，軌道裡是那條軌道的對話（apps/desktop/src/app/chat/sidebar/projects/workspace-groups.ts:50-100）。結構由閘道器建構（`tui_gateway/project_tree.py::build_tree`），手機版讀同一棵樹：新檔 `Features/Sessions/ProjectTree.swift`（`SessionProjectTreeStore` 讀 `GET /api/profiles/projects/tree`、`ProjectTreeSnapshot` 帶著閘道器的歸位規則、`ProjectTreeBuilder` 合併工作樹與軌道）與 `Features/Sessions/ProjectTreeView.swift`（資料夾與軌道的畫面）；`SessionGroupModes.swift` 的專案分組改由樹決定歸位（閘道器的擁有者名單先贏，其次專案記錄的成員，最後是對話自己路徑所在的資料夾，workspace-groups.ts:433-520）；對話清單的專案分組下面畫出這棵樹（對話列仍是手機版自己的列，帶未讀點、meta 欄位與滑動動作），長按軌道有「在此資料夾開新對話」「切換分支」「移除工作樹」，工作樹異動後重讀樹。狀態分組的「working」改用桌面版繁中語系的「運作中」（i18n/zh-hant_chrome.ts 的 sidebar.filter.working）——app 其他地方的「執行中」指執行中的行程，兩者刻意不同。**已知差異**：桌面版用 websocket 即時推播專案樹的變更，iPhone 版走 REST，樹要重載才更新；軌道動作沿用既有的工作樹表單，而那些表單吃 `HermesProject`，閘道器自動發現、不在專案清單裡的資料夾因此開不了表單；預覽上限照桌面版的 `projectTreePreviewLimit`（3 或 2000）。型別檢查 0 errors／22 warnings。
+
+**轉錄內頁內搜尋（2026-12-12，G3）**：桌面版的 ⌘F 搜的是正在讀的那個對話畫面，不是 App 同時掛著的每一場對話（apps/desktop/src/lib/find-in-page-scope.ts）。手機版：聊天頁的工具列多一顆「在對話裡搜尋」，點開是畫面頂端的搜尋列（輸入框＋「n/m」計數＋上一個／下一個）；命中的訊息會被框起來（目前站的那一個框得比較深），按下一個會捲到那一則。搜尋範圍是**正在讀的這場對話**：手機端的轉錄是一個視窗，較早的訊息要分頁載入，所以搜尋先把剩下的分頁載進來再算命中（桌面版的轉錄本來就整份在畫面上；手機端最多載 50 頁，超長的對話只搜尋前 50 頁）。命中的是訊息文字（`turn.text`），思考區與工具列不列入。型別檢查 0 errors／22 warnings。
 
 **新對話逐次指定模型與工作目錄（2026-12-12，E8）**：桌面版的新對話在送出第一句話之前就可以挑這場對話要用的模型與資料夾（側邊欄的簡化入口 `nav-items.tsx:19-24`、`simplified-new-session.tsx:165`；送出時 `session.create` 帶著它們，`session-create-request.ts:180-197`）。iOS：新檔 `Features/Chat/NewSessionOptions.swift`（模型表單＋工作目錄表單，空／讀取中／失敗三態齊備），入口接在輸入框的「新對話」、對話抽屜的「新對話」與對話清單選單的「新對話」；`HermesStore` 新增 `pendingWorkingDirectory` 與 `startNewSession(model:workingDirectory:)`，工作目錄以 `cwd`＋`cwd_explicit` 隨 `session.create` 送出（`gateway/session_policy.py:458-460`），模型以該場對話自己的 override 送出（`session-create-request.ts:135-139`：只有手動挑選才會 ride，預設來源的模型不得釘住新對話），兩者都不改設定檔的預設；閘道器拒絕該目錄時只重試一次，且不清掉記住的預設（逐場挑選不污染全域）。**已知差異**：桌面版的簡化入口還能挑「連線＋設定檔」，手機版的 profile 是全域開關（`HermesClient.setProfile` 走 `?profile=`），閘道器把 `session.create` 的 profile 視為連線隱含（`gateway/session_controls.py:115`）、websocket 連線也不帶 profile，做不出「只影響這一場」；桌面版會把挑選持久化成 app-global workspace（`store/session.ts:1887-1888`），手機端刻意只影響這一場；選資料夾用閘道器的檔案系統瀏覽（桌面版是主機原生資料夾對話框）；`reasoning_effort`／`fast`／`service_tier` 這三個 desktop create 會帶的欄位手機端沒做（沒有對應的逐場控制）。

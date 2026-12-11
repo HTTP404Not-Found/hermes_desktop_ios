@@ -1444,6 +1444,85 @@ final class HermesIOSUITests: XCTestCase {
         shot("sessions-filter-closed")
     }
 
+    /// The find bar looks inside the conversation being read — the desktop's
+    /// find-in-page, scoped to the chat the reader is on
+    /// (apps/desktop/src/lib/find-in-page-scope.ts).
+    func testTranscriptFindScopesToTheOpenConversation() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("對話")
+        send("整理一下進度")
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch
+                .waitForExistence(timeout: 20),
+            "the streamed reply never arrived"
+        )
+
+        let find = app.buttons["在對話裡搜尋"]
+        XCTAssertTrue(find.waitForExistence(timeout: 5), "the chat has no find button")
+        find.tap()
+
+        let field = app.textFields["在這場對話裡搜尋"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the find bar did not open")
+        field.tap()
+        // The mock's answer says 「我先把目前的進度整理一下」, so the words are
+        // in the reply and in the question.
+        field.typeText("進度")
+
+        let count = app.staticTexts
+            .matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+/[0-9]+$"))
+            .firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 10), "the find bar counts no match")
+        XCTAssertTrue(
+            app.buttons["下一個"].exists,
+            "the find bar cannot step to the next match"
+        )
+        shot("chat-find-in-page")
+
+        app.buttons["關閉搜尋"].firstMatch.tap()
+        // The sheet takes a moment to leave; a check that does not wait
+        // would read the leaving sheet as a bar that stayed open.
+        XCTAssertFalse(
+            app.textFields["在這場對話裡搜尋"].waitForExistence(timeout: 3),
+            "the find bar stayed open after it was closed"
+        )
+    }
+
+    /// The new conversation names its own model and folder before the first
+    /// message — the desktop's fresh-chat options.
+    func testNewSessionOptionsPickModelAndFolder() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("對話")
+
+        let newChat = app.buttons["新增對話"].firstMatch
+        XCTAssertTrue(newChat.waitForExistence(timeout: 5), "the composer has no new-chat button")
+        newChat.tap()
+
+        XCTAssertTrue(
+            app.staticTexts["模型"].firstMatch.waitForExistence(timeout: 5),
+            "the options sheet has no model section"
+        )
+        XCTAssertTrue(
+            app.staticTexts["工作目錄"].firstMatch.waitForExistence(timeout: 5),
+            "the options sheet has no working-directory section"
+        )
+        XCTAssertTrue(
+            app.buttons["沿用預設工作目錄"].firstMatch.waitForExistence(timeout: 5),
+            "the options sheet does not offer the remembered folder"
+        )
+        shot("new-session-options")
+
+        app.buttons["取消"].firstMatch.tap()
+        // The sheet takes a moment to leave.
+        XCTAssertFalse(
+            app.staticTexts["工作目錄"].firstMatch.waitForExistence(timeout: 3),
+            "the options sheet stayed open after it was cancelled"
+        )
+    }
+
     /// The diagnostics upload asks before anything leaves the machine.
     func testDebugShareAsksForConsent() throws {
         guard mockGatewayReachable(port: 8787) else {

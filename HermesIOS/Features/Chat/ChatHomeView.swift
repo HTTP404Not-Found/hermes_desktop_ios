@@ -10,6 +10,12 @@ struct ChatHomeView: View {
     // The new conversation's own model and folder, the desktop's fresh-chat
     // options (apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts:180-197).
     @State private var showNewSessionOptions = false
+    // Find inside the conversation being read — the desktop's find bar,
+    // scoped to the chat the reader is on
+    // (apps/desktop/src/lib/find-in-page-scope.ts).
+    @State private var search = TranscriptSearch()
+    // The rest of the conversation is on its way in.
+    @State private var isSearching = false
     @State private var showPreview = false
     @State private var showStatus = false
     @State private var showApprovals = false
@@ -65,6 +71,17 @@ struct ChatHomeView: View {
                     }
                 } else {
                     transcript
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if search.isOpen {
+                    TranscriptSearchBar(
+                        search: search,
+                        accent: accent,
+                        isLoading: isSearching || store.isLoadingOlderMessages,
+                        onStep: { delta in search.step(delta) }
+                    )
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -354,6 +371,17 @@ struct ChatHomeView: View {
                         MessageRow(turn: turn, accent: accent, promptPin: promptPin)
                             .id(turn.id)
                             .modifier(UserRowFrameReporter(turnID: turn.id))
+                            .overlay {
+                                // The find bar marks the turns that hold the
+                                // words, and the one the reader is standing on.
+                                if search.isActive(turn) {
+                                    RoundedRectangle(cornerRadius: Metrics.radiusPanel, style: .continuous)
+                                        .strokeBorder(accent, lineWidth: 2)
+                                } else if search.isMatch(turn) {
+                                    RoundedRectangle(cornerRadius: Metrics.radiusPanel, style: .continuous)
+                                        .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+                                }
+                            }
                     }
                     if store.isStreaming {
                         ToolActivityStrip(
@@ -391,6 +419,21 @@ struct ChatHomeView: View {
             }
             .coordinateSpace(name: ThreadScroll.space)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: search.activeTurnID) { _, turnID in
+                // The reader's place is the turn the find bar stands on.
+                guard let turnID else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(turnID, anchor: .center)
+                }
+            }
+            .onChange(of: search.query) { _, _ in
+                Task { await runSearch() }
+            }
+            .onChange(of: store.turns.count) { _, _ in
+                // A streamed reply grew the transcript: the matches are
+                // looked up again so the reader's place survives.
+                search.refresh(in: store.turns)
+            }
             .onPreferenceChange(ThreadTopOffsetKey.self) { offset in
                 topOffset = offset
                 updatePinning()
@@ -511,6 +554,29 @@ struct ChatHomeView: View {
 
     /// Follow the reply while the transcript is pinned; stop following the
     /// moment the reader scrolls away from the bottom.
+    /// Look the words up in the conversation.
+    ///
+    /// The desktop's find-in-page walks the rendered transcript, which holds
+    /// every message of the chat. The phone's transcript is a window: the
+    /// older messages arrive page by page ("顯示更早的訊息"), so a search
+    /// pulls the rest of the conversation in first and then looks at all of
+    /// it.
+    private func runSearch() async {
+        isSearching = true
+        defer { isSearching = false }
+        // Bounded: a page that does not arrive must not spin here. The
+        // window only grows when a page lands, so the count is what says
+        // the page came.
+        var pages = 0
+        while store.hasOlderMessages, !store.isLoadingOlderMessages, pages < 50 {
+            let before = store.turns.count
+            await store.loadOlderMessages()
+            guard store.turns.count > before else { break }
+            pages += 1
+        }
+        search.refresh(in: store.turns)
+    }
+
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
         guard isPinnedToBottom else { return }
         if animated {
@@ -684,6 +750,17 @@ struct ChatHomeView: View {
                 }
             }
             .accessibilityLabel("選擇模型")
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            // The desktop's find-in-page, scoped to the chat the reader is on
+            // (apps/desktop/src/lib/find-in-page-scope.ts).
+            Button {
+                search.isOpen = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .accessibilityLabel("在對話裡搜尋")
         }
 
         ToolbarItem(placement: .topBarTrailing) {
