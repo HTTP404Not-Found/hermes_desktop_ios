@@ -34,10 +34,24 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 
-| E6 | 手動排序／置頂區拖曳 | filter-menu.tsx:135, sidebar/index.tsx:1676 | 無 | 未補 |
-| E7 | 置頂區獨立結構 | sidebar/index.tsx:1660-1679 | 只是篩選 chip | 未補 |
+
 | E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 無 | 未補 |
-| E10 | 匯出會話在列表長按 | session-actions-menu.tsx:660-664 | 只在資訊頁 | 未補 |
+
+
+## G 其他桌面版功能（2026-12-12 重新稽核新發現）
+
+| # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
+|---|---|---|---|---|
+| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 只有全域 approvals.mode | 未補 |
+| G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
+| G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 無 | 未補 |
+| G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
+| G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 只有字級大小 | 未補 |
+| G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 無 | 未補 |
+| G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
+| G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |
+
+重新稽核（2026-12-12）用**現在的 iOS 原始碼**對照桌面版（舊 tracker 是 2026-12-10 的盤點，已過時）：除上表八項，另有九項是 tracker 未記錄但 iOS 端已有（用量頁、委派模型路由、星圖、收件匣、命令中心、素材庫、對話產出物索引、會話匯入、代理 todo 面板），十項狀態過時。**G8 受契約 §0 規則 1 限制**（禁止第三方相依）：SwiftUI 沒有原生 LaTeX，要嘛自製解析器、要嘛內嵌 JS 引擎。
 
 ## F slash 指令未移植項（2026-12-11 全數已補）
 
@@ -417,4 +431,6 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 （手機端在切換時把目前對話收掉，那場對話屬於舊的設定檔），舊連線上尚未回來的核准／澄清
 提示仍可能抵達。
 
-**篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（執行中／未讀／草稿／閒置），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組仍是專案層級，資料夾與工作樹子節點還沒接上（C4 待補）。
+**手動排序、置頂專區、從清單匯出與兩種列樣式（2026-12-12，E6／E7／E10／E12）**：桌面版的側邊欄可以拖曳對話排出自己的順序、置頂的對話住在最上方的「已釘選」專區、長按選單可以直接匯出，而且列有單行與收件匣（卡片）兩種樣式。iOS：新檔 `Features/Sessions/SessionOrdering.swift`（六種排序含手動、`SessionOrderingStore` 記住排序鍵與手動順序、`SessionManualOrder` 的對帳與組內套用）與 `Features/Sessions/SessionPinning.swift`（置頂順序與解析）；`SessionsListView.swift` 多了「已釘選」專區（可收合、可自己排序）、一般分組濾掉已置頂的列、長按選單多「匯出」、工具列多「編輯」按鈕讓清單進入搬移模式。排序選單的手動項只有在那個順序生效時才出現（filter-menu.tsx:210-215），改選其他排序即離開手動順序。手動順序只決定**組內**的序列，組別順序不變（order.ts:143-225）。「收件匣樣式」是 `SessionFilterStore` 的 `cardRows`（預設關，與桌面版 store/layout.ts:346 相同）：開著時列變成卡片（上方多一行工作區名稱），而「預覽」欄位只在卡片式列才出現（filter-menu.tsx:221-232）——面板與列都照這條規則。型別檢查 0 errors／22 warnings。**已知差異**：桌面版用自由拖曳挑出手動順序，手機版用清單本身的編輯模式搬移；桌面版的「已釘選」區在搜尋時隱藏，手機版相同；置頂區不分頁。
+
+**篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（運作中／未讀／草稿／閒置，用桌面版繁中語系的用字），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組仍是專案層級，資料夾與工作樹子節點還沒接上（C4 待補）。

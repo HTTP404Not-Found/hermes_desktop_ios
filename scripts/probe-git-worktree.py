@@ -163,6 +163,38 @@ def probe(port: int) -> int:
     if any(row.get("path") == locked for row in listing.get("worktrees") or []):
         print("FAIL: the removed tree is still listed")
         failures += 1
+
+    # 11. The pull-request list: the gateway's own camelCase keys, and the
+    # answer that says whether the machine could read them at all.
+    status, body = http("POST", base + "/api/git/review/pr-list",
+                        {"path": REPO, "branches": ["fix/reconnect-generation"],
+                         "numbers": []})
+    prs = body.get("prs") or []
+    print("pr-list ->", status, body.get("ghReady"),
+          [(row.get("number"), row.get("state")) for row in prs])
+    if status != 200 or body.get("ghReady") is not True:
+        print("FAIL: the pull-request list did not answer")
+        failures += 1
+    elif not prs:
+        print("FAIL: the pull-request list came back empty")
+        failures += 1
+    else:
+        expected = {"branch", "draft", "number", "state", "title", "url"}
+        missing = expected - set(prs[0])
+        if missing:
+            print("FAIL: the pull-request rows are missing", sorted(missing))
+            failures += 1
+        elif prs[0].get("branch") != "fix/reconnect-generation":
+            print("FAIL: the wrong branch came back")
+            failures += 1
+
+    # 12. Nothing to ask about: the gateway says it could not answer.
+    status, body = http("POST", base + "/api/git/review/pr-list",
+                        {"path": REPO, "branches": [], "numbers": []})
+    print("pr-list with nothing to ask ->", status, body.get("ghReady"))
+    if status != 200 or body.get("ghReady") is not False or body.get("prs"):
+        print("FAIL: an empty question did not come back as \"not ready\"")
+        failures += 1
     return failures
 
 

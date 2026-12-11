@@ -71,7 +71,11 @@ enum SessionStatusBucket: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .needsInput: return "需要輸入"
-        case .working: return "執行中"
+        // The desktop's own Traditional Chinese wording for this bucket
+        // (i18n/zh-hant_chrome.ts, `sidebar.filter.working`): 「運作中」.
+        // The app says 「執行中」 for a running process elsewhere; the
+        // sidebar's buckets keep the desktop's word.
+        case .working: return "運作中"
         case .unread: return "未讀"
         case .draft: return "草稿"
         case .idle: return "閒置"
@@ -147,6 +151,7 @@ final class SessionFilterStore {
         static let profileFilter = "hermes.ios.sidebar.profileFilter"
         static let showAllSessions = "hermes.ios.sidebar.showAllSessions"
         static let showArchived = "hermes.ios.sidebar.showArchived"
+        static let cardRows = "hermes.ios.sidebar.cardRows"
     }
 
     /// The readouts a row shows.
@@ -169,6 +174,21 @@ final class SessionFilterStore {
 
     /// Whether the list shows the archived conversations.
     var showArchived: Bool { didSet { defaults.set(showArchived, forKey: Key.showArchived) } }
+
+    /// Whether the rows are the desktop's inbox-style cards.
+    ///
+    /// The desktop's sidebar has two row shapes: the one-line row (the
+    /// shipped default) and the inbox-style card, which carries the last
+    /// message under the title
+    /// (apps/desktop/src/app/chat/sidebar/session-row.tsx:84-87). The switch
+    /// lives in the filter menu ("收件匣樣式",
+    /// apps/desktop/src/app/chat/sidebar/filter-menu.tsx:317-319) and the
+    /// desktop ships it OFF (store/layout.ts:346).
+    ///
+    /// The card is the only shape with room for the preview, so the desktop
+    /// does not even offer the preview field while the rows are one-line
+    /// (filter-menu.tsx:221-232).
+    var cardRows: Bool { didSet { defaults.set(cardRows, forKey: Key.cardRows) } }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -195,6 +215,7 @@ final class SessionFilterStore {
         profileFilter = Set(defaults.stringArray(forKey: Key.profileFilter) ?? [])
         showAllSessions = defaults.object(forKey: Key.showAllSessions) as? Bool ?? true
         showArchived = defaults.object(forKey: Key.showArchived) as? Bool ?? false
+        cardRows = defaults.object(forKey: Key.cardRows) as? Bool ?? false
     }
 
     // MARK: Narrowing
@@ -224,6 +245,7 @@ final class SessionFilterStore {
     var viewCustomized: Bool {
         rowFields != SessionFilterStore.defaultRowFields
             || !showAllSessions
+            || cardRows
             || filtersActive
     }
 
@@ -239,6 +261,7 @@ final class SessionFilterStore {
         profileFilter = []
         showAllSessions = true
         showArchived = false
+        cardRows = false
     }
 
     // MARK: Keys

@@ -23,7 +23,13 @@ struct SessionsListView: View {
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
     @State private var filter: SessionListFilter = .all
-    @State private var ordering: SessionOrdering = .updated
+    // The ranking and the reader's own order.
+    @State private var ordering = SessionOrderingStore.shared
+    // The order the reader gave the pinned conversations.
+    @State private var pinnedOrder = SessionPinnedOrderStore.shared
+    // The exported conversation, handed to the share sheet.
+    @State private var shareURL: URL?
+    @State private var showShare = false
     @State private var renameTarget: SessionInfo?
     @State private var renameDraft = ""
     @State private var deleteTarget: SessionInfo?
@@ -73,6 +79,13 @@ struct SessionsListView: View {
                 await prBuckets.load(sessions: listSessions, recovered: recoveredPullRequestNumbers)
             }
             .task(id: query) { await runSearch() }
+            // The hand-picked order is reconciled against what is on screen
+            // (apps/desktop/src/app/chat/sidebar/index.tsx:673-693): a
+            // conversation created since the last reconcile stays on top,
+            // and an order whose conversations are all gone clears the mode.
+            .task(id: listSessions.count) {
+                ordering.reconcile(against: listSessions.map(\.id))
+            }
             .onChange(of: listSessions.count) { _, _ in
                 // Later pages are scanned as they arrive.
                 Task { await pullRequests.scan(listSessions) }
@@ -80,6 +93,11 @@ struct SessionsListView: View {
             }
             .sheet(isPresented: $showImport) {
                 NavigationStack { SessionImportView() }
+            }
+            // The exported conversation, the same way the chat page hands its
+            // own export over (Features/Chat/ChatHomeView.swift).
+            .sheet(isPresented: $showShare) {
+                SessionShareSheet(items: shareURL.map { [$0] as [Any] } ?? [])
             }
             .sheet(isPresented: $showFilterPanel) {
                 SessionFilterPanel(
@@ -90,6 +108,7 @@ struct SessionsListView: View {
                     pullRequests: prBuckets,
                     showsPRRowField: showsPRRowField,
                     narrowsByProfile: narrowsByProfile,
+                    groupingMode: grouping.mode,
                     onShowArchived: { applyArchived($0) },
                     onResetDefaults: { resetDefaults() }
                 )
@@ -173,6 +192,32 @@ struct SessionsListView: View {
 
     private var sessionList: some View {
         List {
+            // The pinned block: the desktop's sidebar keeps the pinned
+            // conversations in a standalone block at the top
+            // (apps/desktop/src/app/chat/sidebar/index.tsx:1659-1685). A
+            // pinned conversation belongs there and nowhere else, and the
+            // block steps aside while the reader is searching.
+            if !pinnedItems.isEmpty, query.isEmpty {
+                Section {
+                    if isPinnedExpanded {
+                        ForEach(pinnedItems) { item in
+                            row(item)
+                        }
+                        // The pinned block sorts by hand when it holds more
+                        // than one conversation.
+                        .onMove { source, destination in
+                            var ids = pinnedItems.map(\.id)
+                            ids.move(fromOffsets: source, toOffset: destination)
+                            pinnedOrder.applyReorder(ids)
+                        }
+                    }
+                } header: {
+                    SessionGroupHeader(label: "已釘選", isExpanded: isPinnedExpanded) {
+                        collapse.toggle(SessionPinning.sectionKey)
+                    }
+                }
+            }
+
             ForEach(groups) { group in
                 if group.isHead {
                     // The newest run of conversations carries no title on the
@@ -193,6 +238,9 @@ struct SessionsListView: View {
                                         }
                                     }
                             }
+                            .onMove { source, destination in
+                                applyManualMove(in: group, from: source, to: destination)
+                            }
                         }
                     }
                 } else {
@@ -211,6 +259,9 @@ struct SessionsListView: View {
                                             )
                                         }
                                     }
+                            }
+                            .onMove { source, destination in
+                                applyManualMove(in: group, from: source, to: destination)
                             }
                         }
                     } header: {
@@ -371,6 +422,20 @@ struct SessionsListView: View {
                 Label("複製 ID", systemImage: "doc.on.doc")
             }
 
+            // The desktop's session menu exports the conversation from the
+            // list itself (session-actions-menu.tsx:660-664); the phone
+            // writes the same JSON file and hands it to the share sheet.
+            Button {
+                Task {
+                    if let url = await local.export(item.session) {
+                        shareURL = url
+                        showShare = true
+                    }
+                }
+            } label: {
+                Label("匯出", systemImage: "square.and.arrow.up")
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -469,16 +534,11 @@ struct SessionsListView: View {
             .accessibilityLabel("篩選與顯示")
         }
         ToolbarItem(placement: .topBarTrailing) {
-            // The desktop offers this in its filter menu: the newest run of
-            // conversations has no header of its own, so this is the only way
-            // to fold it away (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
-            Menu {
-                Button("全部展開") { collapse.expandAll(groupKeys) }
-                Button("全部收合") { collapse.collapseAll(groupKeys) }
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
-            }
-            .accessibilityLabel("展開或收合全部對話")
+            // Dragging a row is how the desktop picks a hand-dragged order
+            // (apps/desktop/src/app/chat/sidebar/index.tsx:1447-1450); the
+            // phone hands the reorder to the list's own edit mode, which is
+            // where iOS puts its reordering handles.
+            EditButton()
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -498,6 +558,12 @@ struct SessionsListView: View {
                 } label: {
                     Label("重新整理", systemImage: "arrow.clockwise")
                 }
+                // The desktop offers these in its filter menu: the newest run
+                // of conversations has no header of its own, so this is the
+                // only way to fold it away
+                // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
+                Button("全部展開") { collapse.expandAll(groupKeys) }
+                Button("全部收合") { collapse.collapseAll(groupKeys) }
                 Button {
                     Task { await store.markAllRead(displayedItems.map(\.session)) }
                 } label: {
@@ -518,9 +584,13 @@ struct SessionsListView: View {
                     Label("分組", systemImage: grouping.mode.systemImage)
                 }
                 Menu {
-                    ForEach(SessionOrdering.allCases) { option in
+                    // Dragging a row is what picks the hand-dragged order, so
+                    // the desktop offers that entry only once it is in effect
+                    // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:210-215);
+                    // picking a sort key is the way back out of it.
+                    ForEach(SessionOrdering.allCases.filter { $0 != .manual || ordering.isManual }) { option in
                         Button {
-                            ordering = option
+                            ordering.select(option)
                         } label: {
                             Label(option.title, systemImage: option.systemImage)
                         }
@@ -592,7 +662,64 @@ struct SessionsListView: View {
         // (apps/desktop/src/app/chat/sidebar/index.tsx:521-586), so the
         // filter panel's groups run here, on the flat list, and the grouping
         // sees what is left.
-        return ordering.apply(filter.apply(matching(base)))
+        //
+        // A pinned conversation belongs to the pinned block and nowhere else
+        // (apps/desktop/src/app/chat/sidebar/index.tsx:669), so the regular
+        // groups leave it out.
+        let ranked = ordering.ordering.apply(filter.apply(matching(base)))
+        let pinned = Set(pinnedItems.map(\.id))
+        return ranked.filter { !pinned.contains($0.id) }
+    }
+
+    /// The pinned conversations, in the reader's order.
+    ///
+    /// The desktop resolves the pins the same way: the ids the reader
+    /// ordered come first, then the rows the gateway flags as pinned
+    /// (apps/desktop/src/app/chat/sidebar/session-index.ts,
+    /// `resolvePinnedSessions`).
+    private var pinnedItems: [SessionListItem] {
+        let items = listSessions.map {
+            SessionListItem(session: $0, failureStreak: local.failureStreak(for: $0))
+        }
+        return SessionPinning.resolve(orderIDs: pinnedOrder.orderIDs, items: items)
+    }
+
+    /// Whether the pinned block is open.
+    ///
+    /// The desktop folds the block away like any other sidebar section
+    /// (apps/desktop/src/app/chat/sidebar/index.tsx:1659-1685).
+    private var isPinnedExpanded: Bool {
+        !collapse.isCollapsed(SessionPinning.sectionKey)
+    }
+
+    /// Record the order the reader dragged out.
+    ///
+    /// The desktop keeps one sequence for the whole sidebar and applies it
+    /// inside each group
+    /// (apps/desktop/src/app/chat/sidebar/order.ts:143-225), so the group's
+    /// new sequence takes the group's old slots in the saved order — the
+    /// other groups keep theirs.
+    private func applyManualMove(in group: SessionGroup, from source: IndexSet, to destination: Int) {
+        var groupIDs = group.items.map(\.id)
+        groupIDs.move(fromOffsets: source, toOffset: destination)
+
+        let saved = ordering.orderIDs
+        var next: [String] = []
+        var inserted = false
+        for id in saved {
+            if groupIDs.contains(id) {
+                if !inserted {
+                    next.append(contentsOf: groupIDs)
+                    inserted = true
+                }
+            } else {
+                next.append(id)
+            }
+        }
+        if !inserted {
+            next.append(contentsOf: groupIDs)
+        }
+        ordering.setManualOrder(next)
     }
 
     /// The conversations the filter panel keeps.
@@ -668,12 +795,23 @@ struct SessionsListView: View {
             projects: store.projects,
             currentSessionID: store.currentSessionID
         )
+        // The reader's own order decides the sequence of the rows inside a
+        // group, never the order of the groups themselves
+        // (apps/desktop/src/app/chat/sidebar/order.ts:143-225).
+        let ordered = base.map { group in
+            SessionGroup(
+                key: group.key,
+                title: group.title,
+                isHead: group.isHead,
+                items: SessionManualOrder.orderWithinGroup(group.items, savedIDs: ordering.orderIDs)
+            )
+        }
         // The desktop's project tree previews three conversations per project
         // (apps/desktop/src/store/projects.ts, `projectTreePreviewLimit`);
         // the panel's "show all sessions" switch replaces the preview with
         // the complete list.
-        guard grouping.mode == .project, !filters.showAllSessions else { return base }
-        return base.map { group in
+        guard grouping.mode == .project, !filters.showAllSessions else { return ordered }
+        return ordered.map { group in
             guard group.key.hasPrefix("project:"), group.items.count > 3 else { return group }
             return SessionGroup(
                 key: group.key,
@@ -761,7 +899,9 @@ struct SessionsListView: View {
     /// its own.
     private func resetDefaults() {
         filters.resetToDefaults()
-        ordering = .updated
+        // The desktop's reset drops the hand-picked order along with the
+        // sort key (apps/desktop/src/store/layout.ts, `resetSidebarView`).
+        ordering.reset()
         grouping.mode = .date
         applyArchived(false)
     }

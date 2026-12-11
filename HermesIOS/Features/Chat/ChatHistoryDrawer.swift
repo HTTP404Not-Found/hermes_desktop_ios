@@ -16,6 +16,11 @@ struct ChatHistoryDrawer: View {
     @State private var collapse = SessionGroupCollapse.shared
     // The grouping the reader picked, shared with the session list.
     @State private var grouping = SessionGroupingStore.shared
+    // The filter and view preferences, shared with the conversation list.
+    @State private var filters = SessionFilterStore.shared
+    // The pull requests the gateway's git list answered.
+    @State private var prBuckets = SessionPullRequestBucketStore()
+    @State private var showFilterPanel = false
 
     private var accent: Color { settings.accent.fill }
 
@@ -46,6 +51,35 @@ struct ChatHistoryDrawer: View {
         // finished in the background carry the gateway's derived unread flag
         // by the time the reader looks (the desktop lights them live).
         .task { await store.loadSessions() }
+        // The profiles the filter panel offers.
+        .task { await store.loadProfiles() }
+        // The pull requests the git list answers, so the pull-request boxes
+        // in the panel have something to filter by.
+        .task {
+            await prBuckets.configure(with: settings)
+            await prBuckets.load(sessions: store.sessions, recovered: [:])
+        }
+        // The sessions load beside this one, so the first read can find an
+        // empty list; the rows that arrive afterwards carry the branches the
+        // pull requests are asked about, so the list follows them (the
+        // conversation list does the same).
+        .onChange(of: store.sessions.count) { _, _ in
+            Task { await prBuckets.load(sessions: store.sessions, recovered: [:]) }
+        }
+        .sheet(isPresented: $showFilterPanel) {
+            SessionFilterPanel(
+                filters: filters,
+                projects: store.projects,
+                profiles: store.profiles,
+                hasCost: store.sessions.contains { $0.cost > 0 },
+                pullRequests: prBuckets,
+                showsPRRowField: prBuckets.isAvailable,
+                narrowsByProfile: narrowsByProfile,
+                groupingMode: grouping.mode,
+                onShowArchived: { applyArchived($0) },
+                onResetDefaults: { resetDefaults() }
+            )
+        }
     }
 
     // MARK: - Pieces
@@ -60,6 +94,16 @@ struct ChatHistoryDrawer: View {
             // conversations has no header of its own, so this is the only way
             // to fold it away (apps/desktop/src/app/chat/sidebar/filter-menu.tsx).
             Menu {
+                // The desktop's filter menu hangs off the sidebar header
+                // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx); the
+                // drawer's header menu is the same place on a phone.
+                Button {
+                    showFilterPanel = true
+                } label: {
+                    Label("篩選與顯示", systemImage: filters.filtersActive
+                          ? "line.3.horizontal.decrease.circle.fill"
+                          : "line.3.horizontal.decrease.circle")
+                }
                 Button("全部展開") { collapse.expandAll(groupKeys) }
                 Button("全部收合") { collapse.collapseAll(groupKeys) }
                 // The desktop groups its conversations four ways; the phone
@@ -238,7 +282,46 @@ struct ChatHistoryDrawer: View {
     }
 
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: items, mode: grouping.mode, projects: store.projects, currentSessionID: store.currentSessionID)
+        // The desktop narrows the list before it groups it
+        // (apps/desktop/src/app/chat/sidebar/index.tsx:521-586), so the
+        // narrowing runs here, on the flat list, and the grouping sees what
+        // is left.
+        SessionGrouping.groups(
+            from: narrowing.apply(items),
+            mode: grouping.mode,
+            projects: store.projects,
+            currentSessionID: store.currentSessionID
+        )
+    }
+
+    /// The narrowing the preferences apply.
+    private var narrowing: SessionFilterNarrowing {
+        SessionFilterNarrowing(
+            filters: filters,
+            pullRequests: prBuckets,
+            currentSessionID: store.currentSessionID,
+            narrowsByProfile: narrowsByProfile
+        )
+    }
+
+    /// Whether the profile boxes narrow anything: a list scoped to one
+    /// profile is already that profile's.
+    private var narrowsByProfile: Bool {
+        store.sessionScope == .all && store.profiles.count > 1
+    }
+
+    /// Show the archived conversations, or the live ones.
+    private func applyArchived(_ showArchived: Bool) {
+        filters.showArchived = showArchived
+        store.sessionScope = showArchived ? .archived : .active
+        Task { await store.loadSessions() }
+    }
+
+    /// Every knob the filter panel owns, back to the view as it ships.
+    private func resetDefaults() {
+        filters.resetToDefaults()
+        grouping.mode = .date
+        applyArchived(false)
     }
 
     /// The keys of every group, so all of them can be folded at once.

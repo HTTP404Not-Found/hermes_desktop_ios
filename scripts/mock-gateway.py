@@ -235,6 +235,15 @@ STATE = {
     # the gateway's own camelCase ones: web_git.py answers `worktreePath`,
     # `isMain`, `checkedOut` and `isDefault`, and the phone reads them as they
     # are (the shared decoder leaves a camelCase key alone).
+    # The pull requests of the repository's branches
+    # (`/api/git/review/pr-list`, web_git.py::review_pr_list). The gateway
+    # answers with its own camelCase keys and says whether the machine
+    # holding the checkout could answer at all.
+    "pull_requests": [
+        {"branch": "fix/reconnect-generation", "number": 128, "state": "open",
+         "draft": False, "title": "修正閘道器重連後的串流中斷",
+         "url": "https://github.com/you/hermes/pull/128"},
+    ],
     "git": {
         "repo": "/Users/you/Documents/hermes_ios",
         "branches": [
@@ -2517,6 +2526,24 @@ def r_fs_read_data_url(m, q, body):
     return 200, {"dataUrl": f"data:{mime};base64," + base64.b64encode(blob).decode()}
 
 
+def r_git_pr_list(m, q, body):
+    # The pull requests of a repository's branches
+    # (hermes_cli/web_git.py::review_pr_list): the gateway asks `gh` about the
+    # branches it was given, plus the pull requests a conversation recovered
+    # from its transcript. Without `gh` — or without a GitHub remote — there
+    # is nothing to badge, and the gateway says so with `ghReady: false`.
+    body = body or {}
+    branches = [str(b) for b in (body.get("branches") or []) if b]
+    numbers = [int(n) for n in (body.get("numbers") or []) if n]
+    if not branches and not numbers:
+        return 200, {"ghReady": False, "prs": []}
+    prs = [
+        row for row in STATE["pull_requests"]
+        if row["branch"] in branches or row["number"] in numbers
+    ]
+    return 200, {"ghReady": True, "prs": prs}
+
+
 def r_git_review_list(m, q, body):
     scope = q.get("scope", ["uncommitted"])[0]
     files = review_scope(scope)
@@ -2898,6 +2925,7 @@ ROUTES = [
     ("GET", r"^/api/fs/read-data-url$", r_fs_read_data_url),
     ("GET", r"^/api/git/review/list$", r_git_review_list),
     ("GET", r"^/api/git/review/diff$", r_git_review_diff),
+    ("POST", r"^/api/git/review/pr-list$", r_git_pr_list),
     ("POST", r"^/api/git/review/stage$", r_git_review_action("stage")),
     ("POST", r"^/api/git/review/unstage$", r_git_review_action("unstage")),
     ("POST", r"^/api/git/review/revert$", r_git_review_action("revert")),

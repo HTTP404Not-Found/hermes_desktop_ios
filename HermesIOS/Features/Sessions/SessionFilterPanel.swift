@@ -20,6 +20,13 @@ struct SessionFilterPanel: View {
     /// profile is already that profile's, so the boxes only matter when the
     /// list covers every profile.
     let narrowsByProfile: Bool
+    /// How the list is grouped right now.
+    ///
+    /// The desktop offers "顯示所有工作階段" only while the list is grouped
+    /// by project (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:306-312);
+    /// in the other groupings the project lanes are not on screen, so the
+    /// switch would have nothing to speak about.
+    var groupingMode: SessionGroupingMode = .date
     /// The scope side effect of the archived switch.
     let onShowArchived: (Bool) -> Void
     /// What a reset touches outside the filters themselves.
@@ -98,6 +105,12 @@ struct SessionFilterPanel: View {
             switch field {
             case .cost:
                 return hasCost || filters.rowFields.contains(.cost)
+            case .preview:
+                // The preview is a card line: the one-line row has nowhere
+                // to put it, so the desktop does not offer the field while
+                // the rows are one-line
+                // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:221-232).
+                return filters.cardRows
             case .pr:
                 return showsPRRowField
             default:
@@ -279,15 +292,36 @@ struct SessionFilterPanel: View {
 
     private var viewSection: some View {
         Section {
+            if groupingMode == .project {
+                Toggle(isOn: Binding(
+                    get: { filters.showAllSessions },
+                    set: { filters.showAllSessions = $0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("顯示所有工作階段")
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textPrimary)
+                        Text("關閉時，專案分組只預覽每一個專案最近的對話。")
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                }
+                .tint(accent)
+            }
+
+            // The desktop's row shape: the one-line row ships, and the
+            // inbox-style card opts in
+            // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:317-319).
+            // Only the card has room for the preview.
             Toggle(isOn: Binding(
-                get: { filters.showAllSessions },
-                set: { filters.showAllSessions = $0 }
+                get: { filters.cardRows },
+                set: { filters.cardRows = $0 }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("顯示所有工作階段")
+                    Text("收件匣樣式")
                         .font(Typo.body)
                         .foregroundStyle(Palette.textPrimary)
-                    Text("關閉時，專案分組只預覽每一個專案最近的對話。")
+                    Text("開著時，每場對話以卡片呈現，標題下方多一行預覽。")
                         .font(Typo.meta)
                         .foregroundStyle(Palette.textTertiary)
                 }

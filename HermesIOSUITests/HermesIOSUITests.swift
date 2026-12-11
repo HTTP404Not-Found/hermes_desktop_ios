@@ -1347,6 +1347,77 @@ final class HermesIOSUITests: XCTestCase {
         shot("sessions-ordering-menu")
     }
 
+    /// The filter panel: the desktop's filter menu as one sheet.
+    ///
+    /// The panel decides which readouts a row carries, which conversations
+    /// the list keeps, and whether the archived ones show — the desktop's
+    /// filter dropdown (apps/desktop/src/app/chat/sidebar/filter-menu.tsx)
+    /// in a form a phone can hold. The wording is the desktop's own
+    /// Traditional Chinese (i18n/zh-hant_chrome.ts, `sidebar.filter`).
+    func testFilterPanelOffersTheDesktopKnobs() throws {
+        guard mockGatewayReachable(port: 8787) else {
+            throw XCTSkip("start the mock gateway")
+        }
+        openTab("記錄")
+
+        let filter = app.buttons["篩選與顯示"].firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 10), "the list has no filter button")
+        filter.tap()
+
+        // The row fields.
+        XCTAssertTrue(
+            app.staticTexts["顯示"].firstMatch.waitForExistence(timeout: 5),
+            "the panel has no row-field section"
+        )
+        for title in ["預覽", "已更新", "詞元數", "費用", "設定檔"] {
+            XCTAssertTrue(
+                app.buttons[title].firstMatch.waitForExistence(timeout: 5),
+                "the panel has no \(title) field"
+            )
+        }
+        shot("sessions-filter-fields")
+
+        // The status buckets. The phone has no source for the desktop's
+        // needs-input bucket, so four of the five are here.
+        XCTAssertTrue(
+            app.staticTexts["狀態"].firstMatch.waitForExistence(timeout: 5),
+            "the panel has no status section"
+        )
+        for title in ["運作中", "未讀", "草稿", "閒置"] {
+            XCTAssertTrue(
+                app.buttons[title].firstMatch.waitForExistence(timeout: 5),
+                "the panel has no \(title) bucket"
+            )
+        }
+
+        // The pull-request buckets, and the archived switch.
+        XCTAssertTrue(
+            app.staticTexts["提取請求"].firstMatch.waitForExistence(timeout: 5),
+            "the panel has no pull-request section"
+        )
+        XCTAssertTrue(
+            app.switches.matching(NSPredicate(format: "label CONTAINS %@", "已封存")).firstMatch
+                .waitForExistence(timeout: 5),
+            "the panel has no archived switch"
+        )
+        shot("sessions-filter-panel")
+
+        // A bucket toggles: the mark flips, and comes back.
+        let draft = app.buttons["草稿"].firstMatch
+        let before = draft.value as? String
+        draft.tap()
+        XCTAssertNotEqual(draft.value as? String, before, "the bucket did not change")
+        draft.tap()
+        XCTAssertEqual(draft.value as? String, before, "the bucket did not come back")
+
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(
+            app.staticTexts["把 Hermes desktop 移植到 iOS"].firstMatch.waitForExistence(timeout: 10),
+            "the list is gone after the panel closed"
+        )
+        shot("sessions-filter-closed")
+    }
+
     /// The diagnostics upload asks before anything leaves the machine.
     func testDebugShareAsksForConsent() throws {
         guard mockGatewayReachable(port: 8787) else {

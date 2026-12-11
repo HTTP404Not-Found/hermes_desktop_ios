@@ -213,63 +213,6 @@ enum SessionListFilter: String, CaseIterable, Identifiable {
 
 // MARK: - Ordering
 
-/// How the conversation list is ranked.
-///
-/// The desktop's sidebar ranks the rows it shows
-/// (apps/desktop/src/app/chat/sidebar/filter-menu.tsx, `$sidebarOrdering`),
-/// and the ranking lives above any one view, so it never changes what the
-/// gateway sends — which matters here, because the same list is shared
-/// with the chat drawer and the session picker.
-enum SessionOrdering: String, CaseIterable, Identifiable {
-    case updated
-    case created
-    case status
-    case tokens
-    case cost
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .updated: return "最近活動"
-        case .created: return "建立時間"
-        case .status: return "執行狀態"
-        case .tokens: return "詞元數"
-        case .cost: return "花費"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .updated: return "clock"
-        case .created: return "plus"
-        case .status: return "pulse"
-        case .tokens: return "number"
-        case .cost: return "creditcard"
-        }
-    }
-
-    /// The rows in this order.
-    ///
-    /// "最近活動" is the order the rows already arrive in, so it does not
-    /// re-rank them — the same as the desktop, where recency needs no rank.
-    func apply(_ items: [SessionListItem]) -> [SessionListItem] {
-        switch self {
-        case .updated:
-            return items
-        case .created:
-            return items.sorted {
-                ($0.session.startedAt ?? .distantPast) > ($1.session.startedAt ?? .distantPast)
-            }
-        case .status:
-            return items.sorted { $0.status.rank < $1.status.rank }
-        case .tokens:
-            return items.sorted { $0.session.totalTokens > $1.session.totalTokens }
-        case .cost:
-            return items.sorted { $0.session.cost > $1.session.cost }
-        }
-    }
-}
 
 extension SessionStatus {
     /// How loud the status is — the order the desktop ranks by
@@ -551,6 +494,17 @@ struct SessionRowView: View {
     /// (apps/desktop/src/app/chat/sidebar/session-row.tsx).
     private var fields: Set<SessionRowField> { SessionFilterStore.shared.rowFields }
 
+    /// Whether the rows are the desktop's inbox-style cards.
+    ///
+    /// The desktop's sidebar has two row shapes: the one-line row (the
+    /// shipped default) and the inbox-style card, which carries the workspace
+    /// it belongs to and the last message under the title
+    /// (apps/desktop/src/app/chat/sidebar/session-row.tsx:84-87). The card is
+    /// the only shape with room for the preview, which is why the desktop
+    /// does not offer the preview field while the rows are one-line
+    /// (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:221-232).
+    private var cardRows: Bool { SessionFilterStore.shared.cardRows }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             StatusDot(color: item.status.tint, isPulsing: item.status.isPulsing)
@@ -558,6 +512,15 @@ struct SessionRowView: View {
                 .accessibilityLabel(item.status.label)
 
             VStack(alignment: .leading, spacing: 4) {
+                if cardRows, let workspace = workspaceLabel {
+                    // The card's header: the workspace this conversation
+                    // belongs to (apps/desktop/src/app/chat/sidebar/session-row.tsx:276).
+                    Text(workspace)
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textTertiary)
+                        .lineLimit(1)
+                }
+
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(item.title)
                         .font(Typo.body.weight(.semibold))
@@ -590,7 +553,7 @@ struct SessionRowView: View {
                     trailing
                 }
 
-                if fields.contains(.preview), !item.preview.isEmpty {
+                if cardRows, fields.contains(.preview), !item.preview.isEmpty {
                     Text(item.preview)
                         .font(Typo.callout)
                         .foregroundStyle(Palette.textSecondary)
@@ -621,6 +584,20 @@ struct SessionRowView: View {
             }
         }
         .contentShape(Rectangle())
+    }
+
+    /// The workspace the card's header names.
+    ///
+    /// The desktop's card header shows the project when it resolves, else the
+    /// bare folder name, else a synthetic "Home"
+    /// (apps/desktop/src/app/chat/sidebar/session-row.tsx:276). The phone's
+    /// row does not know the project's name — the list already groups by
+    /// project — so the folder the conversation ran in stands in for it.
+    private var workspaceLabel: String? {
+        guard let cwd = item.session.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else { return nil }
+        let leaf = cwd.split(separator: "/").last.map(String.init) ?? cwd
+        return leaf.isEmpty ? nil : leaf
     }
 
     /// The right-aligned slot the desktop fills with the chips and the figures.
