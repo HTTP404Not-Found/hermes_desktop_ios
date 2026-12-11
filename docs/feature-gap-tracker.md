@@ -20,9 +20,9 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 已補（專案層級分欄＋資料夾與 worktree 子節點，對話清單已接線） | 已補 |
-| C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
+| C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 已補（拖曳把手＋專案標頭與資料夾為放置目標，寫入與 C3 的「移到專案」相同） | 已補 |
 
-調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（專案層級的分欄、資料夾與 worktree 子節點的模型與畫面都已補，接線由協調者套用；見已補）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）已補齊（見已補）。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（專案層級的分欄、資料夾與 worktree 子節點的模型與畫面都已補，接線由協調者套用；見已補）；C5（拖曳移動）已補齊（拖曳把手＋專案列為放置目標，寫入與 C3 同一組，見已補）；C6（worktree）已補齊（見已補）。
 
 ## D 設定分頁（阻斷級）
 
@@ -98,7 +98,7 @@ mock 的 branch 現在會複製父轉錄並建立子列，與真閘道器一致�
 **尚未移植**的機制）；手機版目前清閘道器水位標記，因為那是手機上看得到的唯一未讀來源。C9 移植
 後，「全部標為已讀」應比照桌面版改清本機標記（水位的逐列切換與開啟自動清除則維持現狀，
 與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版未建模）。
-**待補**：C5 拖曳移動、C9 背景完成未讀點；C3（移到專案）、C4（專案樹）與 C6（工作樹）已補，C4 的接線待協調者套用。
+**待補**：C9 背景完成未讀點；C3（移到專案）、C4（專案樹）、C5（拖曳移動）與 C6（工作樹）已補。
 
 **「顯示更早」分頁（2026-12-11，A6）**：轉錄分頁狀態走閘道器的向後游標
 （`pagination.has_more`／`next_cursor`；取頁用 `before_cursor`，不帶 offset／order——
@@ -460,7 +460,9 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 
 **選項漂移（2026-12-12）**：桌面版的 `ENUM_OPTIONS`（`app/settings/constants.ts:233-256`）優先於後端 schema 的選項（`app/settings/config-field.tsx:146` 的 `enumOptions ?? schema.options`），手機端有兩處沒跟到：「對話模式」該是 `chained`／`gpt-live`（原本列的是後端從來沒有的舊模式），「情境引擎」該含 `compressor`（內建的壓縮摘要器，也是 `hermes_cli/config_defaults.py:1248` 的實際預設；後端 schema 只給 `default`／`custom`，`hermes_cli/web_server_config.py:146`）。兩處都改成桌面版的清單，並在選擇器上明確傳 `options:`。
 
-**專案樹的資料夾與工作樹子節點（2026-12-12，C4）**：桌面版在「依專案」分組時把每個專案展開成樹——專案下面是資料夾（儲存庫），資料夾下面是分支軌道與工作樹，軌道裡是那條軌道的對話（apps/desktop/src/app/chat/sidebar/projects/workspace-groups.ts:50-100）。結構由閘道器建構（`tui_gateway/project_tree.py::build_tree`），手機版讀同一棵樹：新檔 `Features/Sessions/ProjectTree.swift`（`SessionProjectTreeStore` 讀 `GET /api/profiles/projects/tree`、`ProjectTreeSnapshot` 帶著閘道器的歸位規則、`ProjectTreeBuilder` 合併工作樹與軌道）與 `Features/Sessions/ProjectTreeView.swift`（資料夾與軌道的畫面）；`SessionGroupModes.swift` 的專案分組改由樹決定歸位（閘道器的擁有者名單先贏，其次專案記錄的成員，最後是對話自己路徑所在的資料夾，workspace-groups.ts:433-520）；對話清單的專案分組下面畫出這棵樹（對話列仍是手機版自己的列，帶未讀點、meta 欄位與滑動動作），長按軌道有「在此資料夾開新對話」「切換分支」「移除工作樹」，工作樹異動後重讀樹。狀態分組的「working」改用桌面版繁中語系的「運作中」（i18n/zh-hant_chrome.ts 的 sidebar.filter.working）——app 其他地方的「執行中」指執行中的行程，兩者刻意不同。**已知差異**：桌面版用 websocket 即時推播專案樹的變更，iPhone 版走 REST，樹要重載才更新；軌道動作沿用既有的工作樹表單，而那些表單吃 `HermesProject`，閘道器自動發現、不在專案清單裡的資料夾因此開不了表單；預覽上限照桌面版的 `projectTreePreviewLimit`（3 或 2000）。型別檢查 0 errors／22 warnings。**驗證**：閘道器這條路的線路形狀已對過——`scripts/probe-project-tree.py` 十項全過（鍵名拼寫、空資料夾仍在樹上、封存的專案與對話不在樹上、沒人認領的對話自成一個自動專案），最後一步把擷取的負載交給 App 自己的模型（`HermesModels.swift` ＋ `ProjectTreeModels.swift`，主機端 swiftc 編譯）真的解一次，確認對話數、花費、詞元數、最後活動時間與軌道編號都讀得到；為此 `ProjectTree.swift` 拆成模型（`ProjectTreeModels.swift`）與畫面／store（`ProjectTree.swift`）兩檔，Xcode 專案用的是檔案系統同步群組，新檔自動收編，專案檔不用動。
+**專案樹的資料夾與工作樹子節點（2026-12-12，C4）**：桌面版在「依專案」分組時把每個專案展開成樹——專案下面是資料夾（儲存庫），資料夾下面是分支軌道與工作樹，軌道裡是那條軌道的對話（apps/desktop/src/app/chat/sidebar/projects/workspace-groups.ts:50-100）。結構由閘道器建構（`tui_gateway/project_tree.py::build_tree`），手機版讀同一棵樹：新檔 `Features/Sessions/ProjectTree.swift`（`SessionProjectTreeStore` 讀 `GET /api/profiles/projects/tree`、`ProjectTreeSnapshot` 帶著閘道器的歸位規則、`ProjectTreeBuilder` 合併工作樹與軌道）與 `Features/Sessions/ProjectTreeView.swift`（資料夾與軌道的畫面）；`SessionGroupModes.swift` 的專案分組改由樹決定歸位（閘道器的擁有者名單先贏，其次專案記錄的成員，最後是對話自己路徑所在的資料夾，workspace-groups.ts:433-520）；對話清單的專案分組下面畫出這棵樹（對話列仍是手機版自己的列，帶未讀點、meta 欄位與滑動動作），長按軌道有「在此資料夾開新對話」「切換分支」「移除工作樹」，工作樹異動後重讀樹。狀態分組的「working」改用桌面版繁中語系的「運作中」（i18n/zh-hant_chrome.ts 的 sidebar.filter.working）——app 其他地方的「執行中」指執行中的行程，兩者刻意不同。**已知差異**：桌面版用 websocket 即時推播專案樹的變更，iPhone 版走 REST，樹要重載才更新；軌道動作沿用既有的工作樹表單，而那些表單吃 `HermesProject`，閘道器自動發現、不在專案清單裡的資料夾因此開不了表單；預覽上限照桌面版的 `projectTreePreviewLimit`（3 或 2000）。型別檢查 0 errors／22 warnings。**驗證**：閘道器這條路的線路形狀已對過——`scripts/probe-project-tree.py` 十一項全過（鍵名拼寫、空資料夾仍在樹上、封存的專案與對話不在樹上、沒人認領的對話自成一個自動專案），最後一步把擷取的負載交給 App 自己的模型（`HermesModels.swift` ＋ `ProjectTreeModels.swift`，主機端 swiftc 編譯）真的解一次，確認對話數、花費、詞元數、最後活動時間與軌道編號都讀得到；為此 `ProjectTree.swift` 拆成模型（`ProjectTreeModels.swift`）與畫面／store（`ProjectTree.swift`）兩檔，Xcode 專案用的是檔案系統同步群組，新檔自動收編，專案檔不用動。
+
+**拖曳移動到專案（2026-12-12，C5）**：桌面版可以把一場對話拖到側邊欄的專案列上，拖放只是「移到專案」這個動作的捷徑（apps/desktop/src/app/chat/session-drag.ts:272,391——放開後呼叫的正是列上「移到專案」選單同一個 `moveSessionToProject`），而那個動作是兩次寫入：工作目錄跟著專案根資料夾走（`session.workspace.move`），再把歸屬寫到對話上（`session.mutate` 的 `project_membership`）。iPhone 版：對話列右邊多一顆拖曳把手，把手拖到目標專案的標頭或它下面的資料夾區塊，就會寫入同一組兩次變更，接著重讀專案樹（對話換了歸屬，樹也跟著換位置）。**已知差異**：桌面版整列都可以拖（它的側邊欄一直有專案列在那裡等著），手機端的列還得顧長按選單（重新命名、標為已讀、移到專案⋯⋯），整列拖曳會跟長按搶手勢，所以拖曳收在把手那一格，把手只帶對話的 id、由專案標頭那邊寫入；把手只在「依專案」分組出現，因為那是唯一有專案列可放的分組。閘道器自動發現、還沒存成專案的資料夾不能當目標（沒有可以寫入的專案歸屬）。型別檢查 0 errors／22 warnings；拖放本身是畫面互動，沙箱裡沒有實機可跑，寫入那兩步則由 `scripts/probe-projects.py` 驗過（工作目錄移動與歸屬寫入）。
 
 **轉錄內頁內搜尋（2026-12-12，G3）**：桌面版的 ⌘F 搜的是正在讀的那個對話畫面，不是 App 同時掛著的每一場對話（apps/desktop/src/lib/find-in-page-scope.ts）。手機版：聊天頁的工具列多一顆「在對話裡搜尋」，點開是畫面頂端的搜尋列（輸入框＋「n/m」計數＋上一個／下一個）；命中的訊息會被框起來（目前站的那一個框得比較深），按下一個會捲到那一則。搜尋範圍是**正在讀的這場對話**：手機端的轉錄是一個視窗，較早的訊息要分頁載入，所以搜尋先把剩下的分頁載進來再算命中（桌面版的轉錄本來就整份在畫面上；手機端最多載 50 頁，超長的對話只搜尋前 50 頁）。命中的是訊息文字（`turn.text`），思考區與工具列不列入。型別檢查 0 errors／22 warnings。
 

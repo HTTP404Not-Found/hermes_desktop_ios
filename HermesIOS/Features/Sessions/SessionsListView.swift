@@ -293,6 +293,14 @@ struct SessionsListView: View {
                                     onSwitchBranch: { path, _ in openWorktreeAction(path: path, action: .switchBranch) },
                                     onRemoveWorktree: { repoPath, _ in openWorktreeAction(path: repoPath, action: .remove) }
                                 )
+                                // The folders under the project are the
+                                // project's own area, so a conversation
+                                // dropped here belongs to that project.
+                                .dropDestination(for: String.self) { ids, _ in
+                                    guard let sessionID = ids.first else { return false }
+                                    moveSessionToProject(sessionID: sessionID, projectID: section.project.id)
+                                    return true
+                                }
                             }
                             ForEach(group.items) { item in
                                 row(item)
@@ -349,6 +357,17 @@ struct SessionsListView: View {
                                 .accessibilityLabel("專案的工作樹動作")
                             }
                         }
+                        // A conversation dropped on a project moves into it
+                        // (C5). The desktop drops it on a project row and
+                        // makes the same write its own "move to project"
+                        // item makes
+                        // (apps/desktop/src/app/chat/session-drag.ts:272,391).
+                        .dropDestination(for: String.self) { ids, _ in
+                            guard let sessionID = ids.first,
+                                  let projectID = projectID(for: group) else { return false }
+                            moveSessionToProject(sessionID: sessionID, projectID: projectID)
+                            return true
+                        }
                     }
                 }
             }
@@ -363,20 +382,32 @@ struct SessionsListView: View {
     }
 
     private func row(_ item: SessionListItem) -> some View {
-        Button {
-            Task {
-                await store.openSession(item.session)
-                router.selectedTab = .chat
+        HStack(spacing: 0) {
+            Button {
+                Task {
+                    await store.openSession(item.session)
+                    router.selectedTab = .chat
+                }
+            } label: {
+                SessionRowView(
+                    item: item,
+                    accent: accent,
+                    pullRequest: pullRequests.pullRequest(for: item.session.id),
+                    pullRequestBadge: prBuckets.badge(for: item.session)
+                )
             }
-        } label: {
-            SessionRowView(
-                item: item,
-                accent: accent,
-                pullRequest: pullRequests.pullRequest(for: item.session.id),
-                pullRequestBadge: prBuckets.badge(for: item.session)
-            )
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // The handle that drags the conversation onto a project (C5).
+            // The desktop drags the whole row, but the phone's row also
+            // answers a long press with its own menu, and the two gestures
+            // would fight over it; the handle is a target of its own, so the
+            // row keeps its tap, its swipe actions and its menu.
+            if grouping.mode == .project {
+                dragHandle(for: item)
+            }
         }
-        .buttonStyle(.plain)
         .listRowInsets(
             EdgeInsets(
                 top: Metrics.space2,
@@ -913,6 +944,63 @@ struct SessionsListView: View {
         guard let project = store.projects.first(where: { $0.id == id }) else { return nil }
         guard let root = project.rootPath, !root.isEmpty else { return nil }
         return project
+    }
+
+    /// The project a group stands for, when it stands for one.
+    ///
+    /// The group key carries the project id (SessionGrouping.projectGroups);
+    /// a date, profile or status group has none, and neither has the bucket
+    /// of the conversations no project claimed.
+    private func projectID(for group: SessionGroup) -> String? {
+        guard group.key.hasPrefix("project:") else { return nil }
+        let id = String(group.key.dropFirst("project:".count))
+        guard !id.isEmpty, id != "none" else { return nil }
+        return id
+    }
+
+    /// The handle that drags a conversation onto a project (C5).
+    ///
+    /// The desktop drops a conversation on a project row and moves it into
+    /// that project (apps/desktop/src/app/chat/session-drag.ts:272,391); the
+    /// drop is a shortcut onto the very write the row's own "move to
+    /// project" item makes, so the phone's handle carries the conversation's
+    /// id and the project header does the write.
+    private func dragHandle(for item: SessionListItem) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Palette.textTertiary)
+            .padding(.leading, Metrics.space2)
+            .padding(.vertical, Metrics.space2)
+            .contentShape(Rectangle())
+            .accessibilityLabel("拖曳這場對話到專案")
+            .draggable(item.session.id) {
+                SessionRowView(item: item, accent: accent)
+                    .frame(maxWidth: 260)
+            }
+    }
+
+    /// Move the conversation the reader dropped onto a project.
+    ///
+    /// The desktop's move is two writes: the workspace follows the project
+    /// root folder and the membership write files the project onto the
+    /// conversation (store/projects.ts::moveSessionToProject). The phone
+    /// makes the same two writes through the store.
+    private func moveSessionToProject(sessionID: String, projectID: String) {
+        guard let session = listSessions.first(where: { $0.id == sessionID }) else { return }
+        guard let project = store.projects.first(where: { $0.id == projectID }) else {
+            // The gateway's own auto-discovered folders are not stored
+            // projects; a conversation can only be filed under a stored one.
+            flash("這個資料夾還不是專案，先建立專案才能移入。")
+            return
+        }
+        Task {
+            if await store.moveToProject(session, project: project) {
+                flash("已移到專案「\(project.name)」")
+                reloadTree()
+            } else {
+                flash(store.lastError ?? "無法移到專案")
+            }
+        }
     }
 
     private func runSearch() async {
