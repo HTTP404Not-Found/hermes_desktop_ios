@@ -81,6 +81,14 @@
    的做法（`HermesCredential`），profile 改成共用槽位：`HermesClient.setProfile` 同時寫進
    共用槽位、`perform` 每次請求先讀共用槽位。這兩處都是 Core 內的封閉狀態，沒有 extension
    點。
+   **例外（2026-12-12，第十五處）**：E1 批次觸及 `Core/Networking/HermesClient.swift` 的
+   `postRaw`：音訊端點（`/api/audio/transcribe`、`/api/audio/speak`）自己組 `URLRequest`、
+   不經 `perform`，所以讀不到第十四處加上的共用 profile 槽位——切換設定檔之後，音訊仍讀舊
+   設定檔的設定。閘道器的音訊路由收 `profile: Optional[str]`
+   （`hermes_cli/web_routers/audio.py`），桌面版對 REST 一律帶 `?profile=`
+   （`apps/desktop/src/api/sessions.ts`），手機版要一致就得讓 `postRaw` 也讀
+   `HermesProfile.shared`。`postRaw` 把 URL 的組法寫死在方法本體裡，extension 無法改寫
+   方法本體，沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
