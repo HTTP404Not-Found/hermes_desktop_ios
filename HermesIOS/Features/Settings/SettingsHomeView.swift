@@ -49,6 +49,11 @@ struct SettingsHomeView: View {
                 keywords: ["accent", "主題", "theme", "字型", "深色", "淺色"]
             ),
             SettingsEntry(
+                id: "chat", title: "聊天", subtitle: "人格、時區、推理區塊與圖片附件",
+                systemImage: "message.circle.fill", tint: Primitive.violet,
+                keywords: ["chat", "人格", "personality", "時區", "timezone", "推理", "reasoning", "附件"]
+            ),
+            SettingsEntry(
                 id: "model", title: "模型", subtitle: "主要模型、備援與輔助模型",
                 systemImage: "cube.fill", tint: Primitive.cyan,
                 keywords: ["model", "推理", "reasoning", "context", "備援", "fallback"]
@@ -197,6 +202,8 @@ struct SettingsHomeView: View {
             NavigationLink { ConnectionSettingsView() } label: { row(entry) }
         case "appearance":
             NavigationLink { AppearanceSettingsView() } label: { row(entry) }
+        case "chat":
+            NavigationLink { ChatSettingsView() } label: { row(entry) }
         case "model":
             NavigationLink { ModelSettingsView() } label: { row(entry) }
         case "providers":

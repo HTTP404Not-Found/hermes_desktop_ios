@@ -29,7 +29,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| D1 | 設定 Chat 分頁（personality／時區／推理顯示／圖片輸入模式） | settings/constants.ts:726-731 | 全無 | 未補 |
 | D2 | 設定 Workspace 分頁（terminal.cwd、repo scan、code execution、shell、env、file_read_max_chars） | settings/constants.ts:738-752 | 全無 | 未補 |
 | D3 | 設定 Safety 分頁（approvals、allowlist、redact、private urls、checkpoints） | settings/constants.ts:753-766 | 全無 | 未補 |
 | D4 | 設定 Browser 分頁（use_real_profile、allow_private_urls、auto_local） | settings/constants.ts:767-772 | 全無 | 未補 |
@@ -247,3 +246,18 @@ session_id 行）：終端機列若是投遞指令，改畫收據「正在傳訊
 桌面版這些文案是硬編碼英文，iOS 依 UI 文案要求用繁中。**未移植（已知差異）**：代理頭像
 （profiles.get_asset 頭像解析）、assistant-message 的 dispatchedTo（桌面版在我們主動投遞給該
 代理時隱藏助理列的署名——iOS 的助理列本來就不顯示署名）。型別檢查 0 errors／22 warnings。
+**設定 Chat 分頁（2026-12-11，D1）**：桌面版 settings/constants.ts 的 chat 區段四個鍵
+（display.personality、timezone、display.show_reasoning、agent.image_input_mode）與
+config-subpages.ts 的兩個子頁（行為／附件）。iOS：新檔 `Features/Settings/ChatSettingsView.swift`
+＋設定首頁「代理」群新增「聊天」入口。時區與圖片附件沿用既有的 schema 驅動欄位元件
+（`SettingsConfigField`：toggle／number／choice／text，選項以閘道器 schema 為準；
+image_input_mode 沿用桌面版的 ENUM_OPTIONS 覆寫 auto／native／text，schema 宣告 select 時以
+schema 為準）。人格是專屬選擇器：內建 14 個名單（lib/personalities.ts）＋config 的
+personalities／agent.personalities 自訂名，過濾執行期視為「無人格」的中性拼法
+（''、none、default、neutral；foldPersonalityName 的 trim＋lower），閘道器目前持有的值
+即使不在清單也保留在選項裡。推理區塊開關**同時寫共享設定與手機本機開關**
+（`config.set` ＋ `AppSettings.showReasoning`）：桌面版這列寫的是共享 config，而手機的
+推理顯示由 B2 的本機開關把關，只寫共享值的話手機畫面不會變；外觀頁的開關仍只管手機。
+文案取自桌面版繁體語系（人格／時區／推理區塊／圖片附件與四段說明）。型別檢查
+0 errors／22 warnings。**未移植（已知差異）**：人格的自訂新增／編輯／刪除對話框
+（桌面版 PersonalityField 可建立 personalities 項目）、時區的時區清單選擇器。
