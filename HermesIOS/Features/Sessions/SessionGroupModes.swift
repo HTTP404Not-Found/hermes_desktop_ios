@@ -60,12 +60,13 @@ extension SessionGrouping {
         from items: [SessionListItem],
         mode: SessionGroupingMode,
         projects: [HermesProject] = [],
+        tree: ProjectTreeSnapshot? = nil,
         currentSessionID: String? = nil,
         now: Date = Date()
     ) -> [SessionGroup] {
         switch mode {
         case .date: return groups(from: items, now: now)
-        case .project: return projectGroups(from: items, projects: projects)
+        case .project: return projectGroups(from: items, projects: projects, tree: tree)
         case .profile: return profileGroups(from: items)
         case .status: return statusGroups(from: items, currentSessionID: currentSessionID)
         }
@@ -76,10 +77,21 @@ extension SessionGrouping {
     /// A conversation belongs to the project it was moved into (the gateway
     /// files it under `sessions.project_id`); the ones that belong to no
     /// project share a lane of their own.
-    static func projectGroups(from items: [SessionListItem], projects: [HermesProject]) -> [SessionGroup] {
+    ///
+    /// When the gateway's project tree is at hand, the tree decides instead:
+    /// it owns the membership, the folders and the worktree lanes under each
+    /// project (the desktop's rule, workspace-groups.ts:433-520). The
+    /// conversation's own `projectID` is the fallback for a conversation the
+    /// tree has not heard of.
+    static func projectGroups(
+        from items: [SessionListItem],
+        projects: [HermesProject],
+        tree: ProjectTreeSnapshot? = nil
+    ) -> [SessionGroup] {
         var rows: [String: [SessionListItem]] = [:]
         for item in items {
-            rows[item.session.projectKey ?? noProjectKey, default: []].append(item)
+            let key = tree?.projectID(for: item.session) ?? item.session.projectKey ?? noProjectKey
+            rows[key, default: []].append(item)
         }
         // Every project a conversation names gets a lane, even one the
         // project list has not told us about (the list has not come back
@@ -89,6 +101,14 @@ extension SessionGrouping {
         var names: [String: String] = [:]
         for project in projects {
             names[project.id] = project.name
+        }
+        // The tree's own labels win over the project list: the tree is the
+        // gateway's answer, and it knows the auto-discovered repositories the
+        // project list never carried (project_tree.py's auto tier).
+        for section in tree?.sections ?? [] {
+            let label = section.project.label
+            guard !label.isEmpty else { continue }
+            names[section.project.id] = label
         }
         var groups: [SessionGroup] = []
         for (key, bucket) in rows {
@@ -145,7 +165,11 @@ extension SessionGrouping {
         }
         let order = ["working", "unread", "draft", "failed", "idle"]
         let titles = [
-            "working": "執行中",
+            // The desktop's own wording for the sidebar's working bucket
+            // (apps/desktop/src/i18n/zh-hant_chrome.ts:65). The app's
+            // "執行中" names a running process (toolbar, background jobs,
+            // subagents, terminal), which is a different thing.
+            "working": "運作中",
             "unread": "未讀",
             "draft": "草稿",
             "failed": "失敗",

@@ -45,6 +45,9 @@ struct SessionsListView: View {
     @State private var collapse = SessionGroupCollapse.shared
     // The grouping the reader picked, shared with the chat drawer.
     @State private var grouping = SessionGroupingStore.shared
+    // The gateway's project tree: the folders and worktree lanes under each
+    // project (the desktop's sidebar tree).
+    @State private var tree = SessionProjectTreeStore()
 
     private var accent: Color { settings.accent.fill }
 
@@ -65,6 +68,14 @@ struct SessionsListView: View {
             .task { await local.configure(with: settings) }
             // The projects the move-to-project action offers.
             .task { await store.loadProjects() }
+            // The gateway's project tree, read beside the projects. The
+            // desktop's preview limit is three conversations per project,
+            // or the whole window when the reader asked for every one
+            // (store/projects.ts, `projectTreePreviewLimit`).
+            .task { await tree.configure(with: settings) }
+            .task(id: listSessions.count) {
+                await tree.load(sessions: listSessions, previewLimit: filters.showAllSessions ? 2000 : 3)
+            }
             // The profiles the filter panel offers.
             .task { await store.loadProfiles() }
             .task {
@@ -154,14 +165,17 @@ struct SessionsListView: View {
                 case .add:
                     AddWorktreeSheet(project: target.project) { path in
                         flash("已建立工作樹：\(path)")
+                        reloadTree()
                     }
                 case .switchBranch:
                     SwitchBranchSheet(project: target.project) { branch in
                         flash("已切換到分支「\(branch)」")
+                        reloadTree()
                     }
                 case .remove:
                     RemoveWorktreeSheet(project: target.project) { _ in
                         flash("已移除工作樹")
+                        reloadTree()
                     }
                 }
             }
@@ -258,6 +272,21 @@ struct SessionsListView: View {
                 } else {
                     Section {
                         if isExpanded(group) {
+                            // The gateway's tree: the folders and the
+                            // worktree lanes under this project. The tree
+                            // hands over the structure; the conversations
+                            // stay the phone's own rows, which carry the
+                            // unread mark, the meta columns and the swipe
+                            // actions.
+                            if let section = treeSection(for: group) {
+                                ProjectTreeView(
+                                    sections: [section],
+                                    showsSessions: false,
+                                    onNewSession: { store.startNewSession(inWorkingDirectory: $0) },
+                                    onSwitchBranch: { path, _ in openWorktreeAction(path: path, action: .switchBranch) },
+                                    onRemoveWorktree: { repoPath, _ in openWorktreeAction(path: repoPath, action: .remove) }
+                                )
+                            }
                             ForEach(group.items) { item in
                                 row(item)
                                     // Reaching the last conversation in the list
@@ -804,6 +833,7 @@ struct SessionsListView: View {
             from: displayedItems,
             mode: grouping.mode,
             projects: store.projects,
+            tree: ProjectTreeSnapshot(sections: tree.sections, activeProjectID: tree.activeProjectID),
             currentSessionID: store.currentSessionID
         )
         // The reader's own order decides the sequence of the rows inside a
@@ -835,6 +865,34 @@ struct SessionsListView: View {
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
         !collapse.isCollapsed(group.key)
+    }
+
+    /// The tree section a project group belongs to.
+    ///
+    /// The group's key carries the project id (SessionGrouping.projectGroups),
+    /// and the tree is the gateway's own answer for that project.
+    /// Read the tree again after git changed under it.
+    private func reloadTree() {
+        tree.invalidateWorktrees()
+        Task {
+            await tree.load(sessions: listSessions, previewLimit: filters.showAllSessions ? 2000 : 3)
+        }
+    }
+
+    private func treeSection(for group: SessionGroup) -> ProjectTreeSection? {
+        guard group.key.hasPrefix("project:") else { return nil }
+        let id = String(group.key.dropFirst("project:".count))
+        guard !id.isEmpty, id != "none" else { return nil }
+        return tree.sections.first { $0.project.id == id }
+    }
+
+    /// Open the worktree sheet for a folder the tree named.
+    ///
+    /// The sheets take a `HermesProject`, so a folder is matched back to
+    /// the project list by its root path.
+    private func openWorktreeAction(path: String, action: WorktreeActionTarget.Action) {
+        guard let project = store.projects.first(where: { $0.rootPath == path }) else { return }
+        worktreeTarget = WorktreeActionTarget(project: project, action: action)
     }
 
     /// The project a lane belongs to, when it is one git can act on.
