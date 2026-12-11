@@ -89,6 +89,9 @@ struct SessionPickerView: View {
     private func row(_ item: SessionListItem) -> some View {
         Button {
             Task {
+                // The conversation is on screen from here on: its
+                // background-finished marker retires.
+                SessionFinishedUnreadStore.shared.clear(session: item.session)
                 await store.openSession(item.session)
                 dismiss()
             }

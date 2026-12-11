@@ -4,6 +4,10 @@ struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(HermesStore.self) private var store
     @Environment(AppRouter.self) private var router
+    // The scene's lifecycle. The phone has no live state that spans
+    // conversations, so the background-finished unread mark is decided at
+    // the foreground boundary (C9).
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         // The glow is a background, not a ZStack sibling: the artwork's circles
@@ -30,6 +34,36 @@ struct RootView: View {
             .onChange(of: settings.serverURL) { _, _ in
                 Task { await store.configure(with: settings) }
             }
+            // The background-finished unread mark (C9). The desktop lights
+            // the row on its live busy→idle edge
+            // (apps/desktop/src/store/session-states.ts:806-830); a phone
+            // has no cross-conversation live state, so the edge is read at
+            // the foreground boundary: which conversations were running
+            // when the app left, and which of them are idle now.
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background:
+                    SessionFinishedUnreadStore.shared.noteRunning(sessions: listedSessions)
+                case .active:
+                    Task {
+                        // Nothing to read while the app has no server.
+                        guard case .connected = store.connection else { return }
+                        await store.loadSessions()
+                        SessionFinishedUnreadStore.shared.reconcile(
+                            sessions: listedSessions,
+                            currentSessionID: store.currentSessionID
+                        )
+                    }
+                default:
+                    break
+                }
+            }
+    }
+
+    /// The conversations on screen right now: the live list, or the
+    /// cross-profile list when that is the scope in effect.
+    private var listedSessions: [SessionInfo] {
+        store.sessionScope == .active ? store.sessions : store.scopedSessions
     }
 
     @ViewBuilder

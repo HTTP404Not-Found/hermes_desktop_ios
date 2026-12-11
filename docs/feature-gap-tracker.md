@@ -21,6 +21,7 @@
 |---|---|---|---|---|
 | C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 已補（專案層級分欄＋資料夾與 worktree 子節點，對話清單已接線） | 已補 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 已補（拖曳把手＋專案標頭與資料夾為放置目標，寫入與 C3 的「移到專案」相同） | 已補 |
+| C9 | 背景完成未讀點 | store/session-unread.ts:82,264 | 已補（本機標記＋前景／背景切換的判定；開啟對話與「全部標為已讀」會清掉） | 已補 |
 
 調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（專案層級的分欄、資料夾與 worktree 子節點的模型與畫面都已補，接線由協調者套用；見已補）；C5（拖曳移動）已補齊（拖曳把手＋專案列為放置目標，寫入與 C3 同一組，見已補）；C6（worktree）已補齊（見已補）。
 
@@ -95,10 +96,10 @@ write guard（比照桌面版 UNREAD_WRITE_GUARD_MS，`applyUnreadGuard` 讓剛�
 （/tmp/test_session_ops_mock.py：unread 圍欄 PATCH×3＋409 拒絕、branch 子對話具現化與開啟；
 mock 的 branch 現在會複製父轉錄並建立子列，與真閘道器一致）。**待對齊（非最終差異）**：桌面版
 「全部標為已讀」清的是繪圖器本機的背景完成未讀點（$unreadFinishedSessionIds，即 C9——手機版
-**尚未移植**的機制）；手機版目前清閘道器水位標記，因為那是手機上看得到的唯一未讀來源。C9 移植
-後，「全部標為已讀」應比照桌面版改清本機標記（水位的逐列切換與開啟自動清除則維持現狀，
-與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版未建模）。
-**待補**：C9 背景完成未讀點；C3（移到專案）、C4（專案樹）、C5（拖曳移動）與 C6（工作樹）已補。
+已於 2026-12-12 移植）；手機版現在兩邊都清：閘道器水位與本機標記（水位的逐列切換與開啟自動
+清除維持現狀，與桌面版一致）。桌面版開啟對話清整個會話家族，手機版清該列（家族譜系手機版
+未建模）。
+**待補**：C3（移到專案）、C4（專案樹）、C5（拖曳移動）與 C6（工作樹）已補。
 
 **「顯示更早」分頁（2026-12-11，A6）**：轉錄分頁狀態走閘道器的向後游標
 （`pagination.has_more`／`next_cursor`；取頁用 `before_cursor`，不帶 offset／order——
@@ -326,20 +327,33 @@ usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器�
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
 
-**背景完成未讀點（2026-12-11，C9，近似）**：桌面版用暫態的 busy→idle 邊
-（$unreadFinishedSessionIds）點亮在其他對話完成的列，下層是持久化的已讀水位與 explicit
-markers（session-unread.ts）。手機沒有跨對話的即時狀態：未讀光源改用閘道器自己的水位推導
-——persistence sqlite `session_unread` 明說「活動晚於 `last_read_at` 即未讀；NULL＝從未記錄
-＝已讀；0＝未讀」，且訊息路徑不寫旗標（`set_session_read` 註解），旗標在清單讀取時推導。
-手機版：`finishTurn` 先以 `setUnread` 保持目前對話的水位為最新（桌面版在對話保持選取時持續
-更新水位），再重載清單；對話抽屜每次展開也重載（`.task`）。因此在其他對話完成的列會在
-下一次刷新時點亮（`.attention` 態既有）。「全部標為已讀」維持清閘道器水位（C 批次既有
-行為）——先前 tracker 註記「C9 後應改清本機標記」的前提（本機標記）不適用此近似，該註記
-作廢。探針 `scripts/probe-session-unread.py` 六項全過（0.0 水位＝未讀、NULL＝已讀、
-PATCH 兩方向、標為已讀後新活動重新點亮）。**已知差異**：無即時邊——閒置時完成的列要等
-下次刷新（自身回合結束或抽屜展開）才亮；中斷路徑（cancelStreaming）未掛刷新；
-SessionsListView 分頁未加展開刷新（拉抬更新與 finishTurn 刷新已涵蓋）。型別檢查
+**背景完成未讀點（2026-12-12，C9）**：桌面版的未讀有兩個光源
+（apps/desktop/src/store/session-dot-state.ts:18-21）：執行期的暫態標記（一輪在背景跑完、
+而那個視窗沒在看它，$unreadFinishedSessionIds）與後端推導出的水位（row.unread，會留著、
+每個畫面都看得到）。手機版的水位那一半早就在：閘道器由 last_read_at 推導（persistence
+sqlite `session_unread`：「活動晚於 `last_read_at` 即未讀；NULL＝從未記錄＝已讀；0＝未讀」，
+訊息路徑不寫旗標），`finishTurn` 先以 `setUnread` 保持目前對話的水位為最新再重載清單。
+這次補的是暫態那一半的本機版：新檔 `Features/Sessions/SessionFinishedUnread.swift`
+（@Observable ＋ UserDefaults，依設定檔分桶，對應桌面版的 `$unreadFinishedMarkers`，
+apps/desktop/src/store/session-unread.ts:82-85）。判定點放在 App 的前景與背景交界
+（`App/RootView.swift` 的 `scenePhase`，契約 §0 例外第十七處）：離開前景時記住當下正在跑的
+對話（列上的 `is_active`，即手機版的 `.busy` 態），回到前景時重讀清單，把「本來在跑、
+現在閒置」的對話標成背景完成——正在讀的那一場不算（桌面版的 focused 對話同樣不算，
+apps/desktop/src/store/session-states.ts:857）。有本機標記的對話會畫未讀點，即使閘道器水位說
+已讀；對話一旦顯示在畫面上就會清掉該列的標記（聊天頁按對話代號判斷，所以不論從哪裡打開都算，包含閘道器分支出來的子對話與依代號開啟這些 store 自己的路徑），「全部標為已讀」除了清
+閘道器水位也清本機標記（桌面版的 ackAllSessionsRead，
+apps/desktop/src/store/session-unread.ts:458-463）。探針 `scripts/probe-session-unread.py`
+六項全過（0.0 水位＝未讀、NULL＝已讀、PATCH 兩方向、標為已讀後新活動重新點亮）。型別檢查
 0 errors／22 warnings。
+**已知差異**：桌面版的點亮點是 busy→idle 的**即時**邊沿（socket 的 busy 轉態，
+apps/desktop/src/store/session-states.ts:806-830），手機沒有跨對話的即時狀態，所以只在
+前景與背景交界判定——App 留在前景時，其他對話跑完的列要等下一次刷新（自身回合結束、
+抽屜展開或回到前景）才亮；桌面版的標記存的是 durable 對話代號（壓縮會換代號，標記要跟著
+走），手機版用閘道器的 stored key，家族譜系手機版未建模；桌面版對訊息平台列只認即時標記、
+水位不參與，手機版的對話清單沒有訊息平台列。
+**未驗證**：未讀點與前景／背景判定是畫面互動，這個沙箱沒有模擬器、也沒有 XCTest 模組，
+行為本身沒有跑過——未讀點的畫法沿用既有元件，資料流（標記 → 列的 isUnread → 圓點）與
+桌面版一致，但沒有實機驗證。
 
 **移到專案（2026-12-11，C3）**：桌面版的對話選單有「移到專案」子選單
 （session-actions-menu.tsx 的 MoveToProjectItems）：挑一個專案，這場對話的工作目錄換成專案的

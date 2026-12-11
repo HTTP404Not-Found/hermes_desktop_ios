@@ -95,6 +95,13 @@
    永遠是 0，列上的花費與篩選面板的「費用」也就不會出現。改成逐段判斷這個 app 自己用大寫
    拼的縮寫（`Id`→`ID`、`Usd`→`USD`；`logoUrl`、`hasApiKey`、`skillMd` 那些維持 camel
    case）。這個轉換是 Core 內的封閉函式，沒有 extension 點。
+   **例外（2026-12-12，第十七處）**：C9 觸及 `App/RootView.swift`：加入 `scenePhase` 的
+   前景與背景切換（背景完成未讀點的判定點）。桌面版的未讀點亮在 busy→idle 的即時邊沿
+   （apps/desktop/src/store/session-states.ts:806-830），手機沒有跨對話的即時狀態，
+   改成「離開前景時記住正在跑的對話，回到前景時重讀清單、比較閒置」。前景與背景的
+   切換只有場景生命週期知道，而 `RootView` 就是 App 根視圖（`HermesIOSApp` 掛的就是它），
+   沒有 extension 點。標記本身、判定規則與未讀點都在
+   `Features/Sessions/SessionFinishedUnread.swift`（自己的資料夾），`Core/` 不動。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

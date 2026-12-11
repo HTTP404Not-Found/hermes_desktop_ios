@@ -45,7 +45,10 @@ enum SessionStatus: String, CaseIterable, Identifiable {
             self = .error
         } else if session.isActive == true {
             self = .busy
-        } else if session.unread == true {
+        } else if session.unread == true || SessionFinishedUnreadStore.shared.isMarked(session) {
+            // The gateway's watermark and the phone's own background marker
+            // say the same thing to the reader: something here has not been
+            // looked at yet.
             self = .attention
         } else {
             self = .idle
@@ -252,7 +255,10 @@ struct SessionListItem: Identifiable {
         branch = session.gitBranch
         date = session.lastActive ?? session.startedAt
         isPinned = session.pinned == true
-        isUnread = session.unread == true
+        // The unread mark has two sources, like the desktop's
+        // (store/session-dot-state.ts:18-21): the gateway's watermark and
+        // the phone's own background-finished marker.
+        isUnread = session.unread == true || SessionFinishedUnreadStore.shared.isMarked(session)
         status = SessionStatus(session: session, failureStreak: failureStreak)
         self.session = session
     }

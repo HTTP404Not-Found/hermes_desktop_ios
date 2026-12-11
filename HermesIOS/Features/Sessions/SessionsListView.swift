@@ -385,6 +385,10 @@ struct SessionsListView: View {
         HStack(spacing: 0) {
             Button {
                 Task {
+                    // The reader is opening the conversation, so the answer
+                    // is on screen: the background-finished marker retires
+                    // (the desktop's clearUnreadOnOpen).
+                    SessionFinishedUnreadStore.shared.clear(session: item.session)
                     await store.openSession(item.session)
                     router.selectedTab = .chat
                 }
@@ -455,7 +459,16 @@ struct SessionsListView: View {
             // One read-state item, like the desktop's: the label and the
             // envelope say which way the write goes (closed = unread).
             Button {
-                Task { await store.setUnread(item.session, unread: !item.isUnread) }
+                Task {
+                    if item.isUnread {
+                        // Reading it retires both sources of the mark: the
+                        // gateway's watermark and the phone's own marker.
+                        SessionFinishedUnreadStore.shared.clear(session: item.session)
+                        await store.setUnread(item.session, unread: false)
+                    } else {
+                        await store.setUnread(item.session, unread: true)
+                    }
+                }
             } label: {
                 Label(item.isUnread ? "標為已讀" : "標為未讀",
                       systemImage: item.isUnread ? "envelope.open" : "envelope")
@@ -643,7 +656,13 @@ struct SessionsListView: View {
                 Button("全部展開") { collapse.expandAll(groupKeys) }
                 Button("全部收合") { collapse.collapseAll(groupKeys) }
                 Button {
-                    Task { await store.markAllRead(displayedItems.map(\.session)) }
+                    Task {
+                        await store.markAllRead(displayedItems.map(\.session))
+                        // The phone's own dots go with the watermark (the
+                        // desktop's ackAllSessionsRead retires the markers
+                        // of every row it shows).
+                        SessionFinishedUnreadStore.shared.clearAll(sessions: displayedItems.map(\.session))
+                    }
                 } label: {
                     Label("全部標為已讀", systemImage: "checkmark.circle")
                 }

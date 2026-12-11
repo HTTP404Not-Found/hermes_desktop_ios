@@ -152,6 +152,18 @@ struct ChatHomeView: View {
             .onChange(of: store.modelPickerOpenRequest) { _, _ in
                 showModelPicker = true
             }
+            .onChange(of: store.currentSessionID) { _, id in
+                // The conversation is on screen from here on, however it was
+                // opened: its background-finished marker retires. Clearing it
+                // where the conversation is shown (and not at every entry
+                // point) also covers the paths the store opens on its own —
+                // a branch's child conversation, opening one by id.
+                guard let id else { return }
+                SessionFinishedUnreadStore.shared.clear(
+                    sessionID: id,
+                    sessions: store.sessions + store.scopedSessions
+                )
+            }
             .task {
                 #if DEBUG
                 // A test cannot drive the system photo picker, so one can hand
