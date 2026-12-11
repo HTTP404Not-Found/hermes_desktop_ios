@@ -54,6 +54,12 @@
    `showUsageReport`／`runtimeIDForSessionCall`（見規則 15）、`runSlash` 的三個 case、`finishTurn`
    對鏡像頭一筆的移出，以及 `slashHelp` 的文案。slash 分派、排隊訊息的線路狀態與回合結束的
    掛鉤都住在 store，沒有 extension 點。
+   **例外（2026-12-11，第十一處）**：C9 觸及 `Core/State/HermesStore.swift` 的 `finishTurn`：
+   回合結束時先以 `setUnread` 保持目前對話的讀取水位為最新（桌面版在工作階段保持選取時
+   持續更新水位），再重載清單——閘道器的未讀旗標由水位推導（persistence sqlite
+   `session_unread`：活動晚於 `last_read_at` 即未讀；NULL＝從未記錄＝已讀，0＝未讀；
+   訊息路徑不寫旗標），手機沒有跨對話的 busy→idle 狀態，以刷新時機替代桌面版的暫態邊。
+   水位保持與重載都只能在 `finishTurn` 裡發生，沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

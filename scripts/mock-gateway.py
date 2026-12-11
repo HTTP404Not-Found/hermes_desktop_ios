@@ -86,6 +86,41 @@ def ahead(**kwargs):
     return iso(NOW + timedelta(**kwargs))
 
 
+def now_iso():
+    return iso(datetime.now(timezone.utc))
+
+
+def _epoch(value):
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def session_unread(row):
+    """The store's rule (persistence sqlite session_unread): unread when
+    activity postdates the ``last_read_at`` watermark; a NULL watermark is
+    never-tracked and reads as read, 0 marks unread."""
+    last_read = row.get("last_read_at")
+    if last_read is None:
+        return False
+    last_active = row.get("last_active") or row.get("started_at")
+    return _epoch(last_active or 0) > _epoch(last_read)
+
+
+def refresh_unread_flags():
+    """Recompute every row's derived ``unread`` flag before a listing reads
+    it — the gateway stores the watermark, never the flag (no write on the
+    message path).""" 
+    with LOCK:
+        for row in STATE["sessions"]:
+            row["unread"] = session_unread(row)
+
+
 # --------------------------------------------------------------------------- state
 
 
@@ -115,6 +150,7 @@ def make_session(sid, title, preview, cwd, branch, model, provider, last_active,
         "actual_cost_usd": 0.184,
         "started_at": ago(hours=3),
         "last_active": last_active,
+        "last_read_at": None,
         "source": "desktop",
         "profile": "default",
         "is_default_profile": True,
@@ -168,7 +204,7 @@ STATE = {
             "gpt-5",
             "openai",
             ago(minutes=25),
-            unread=True,
+            last_read_at=0.0,
             message_count=19,
         ),
         make_session(
@@ -1673,6 +1709,7 @@ def numeric_flags(row):
 
 
 def r_sessions(m, q, body):
+    refresh_unread_flags()
     archived = (q.get("archived", ["exclude"])[0] or "exclude").lower()
     rows = list(STATE["sessions"])
     if archived == "exclude":
@@ -1693,6 +1730,7 @@ def r_sessions(m, q, body):
 
 
 def r_sidebar(m, q, body):
+    refresh_unread_flags()
     rows = [r for r in STATE["sessions"] if not r.get("archived")]
     rows.sort(key=lambda r: r["last_active"], reverse=True)
     return 200, {
@@ -1806,9 +1844,15 @@ def r_session_patch(m, q, body):
     # a write without request_id + expected_revision is answered with 409.
     if not body.get("request_id") or body.get("expected_revision") is None:
         return 409, {"detail": "mutation_identity_required"}
-    for key in ("title", "pinned", "archived", "hidden", "unread"):
+    for key in ("title", "pinned", "archived", "hidden"):
         if key in body:
             row[key] = body[key]
+    if "unread" in body:
+        # The gateway stores a watermark, never the flag
+        # (set_session_read: last_read_at = now when read, 0 when unread);
+        # the listing derives the flag from it.
+        row["last_read_at"] = 0.0 if body["unread"] else now_iso()
+        row["unread"] = bool(body["unread"])
     return ok()
 
 
@@ -1838,6 +1882,7 @@ def r_session_mutation_snapshot(m, q, body):
 
 
 def r_profile_sessions(m, q, body):
+    refresh_unread_flags()
     archived = (q.get("archived", ["exclude"])[0] or "exclude").lower()
     rows = list(STATE["sessions"])
     if archived == "exclude":
@@ -3081,6 +3126,13 @@ class SocketSession:
                     "text": text,
                     "timestamp": iso(NOW),
                 })
+        if stored:
+            # The settlement is activity too: the next listing read derives
+            # the unread flag against the read watermark.
+            with LOCK:
+                settled = find_session(stored)
+                if settled is not None:
+                    settled["last_active"] = now_iso()
         payload = {"turn_id": turn_id, "status": "complete", **fields}
         if text is not None:
             payload["text"] = text
@@ -3627,6 +3679,12 @@ class SocketSession:
                     "text": text,
                     "timestamp": iso(NOW),
                 })
+                # Activity postdates the read watermark now: the derived
+                # unread flag lights the row on the next listing read (the
+                # gateway touches activity on every message arrival).
+                touched = find_session(stored)
+                if touched is not None:
+                    touched["last_active"] = now_iso()
             self.result(request_id, {"status": "streaming"})
             # The turn claims whatever was queued on the session, the way the
             # gateway does when a turn starts.

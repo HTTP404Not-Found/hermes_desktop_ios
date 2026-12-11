@@ -13,7 +13,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
+| B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 無語音子系統（wake-indicator 依賴桌面原生 wake-word 與語音狀態，經 window.hermesDesktop bridge 推送） | 不可移植 |
 
 ## C 側邊欄／會話管理（阻斷級）
 
@@ -23,7 +23,8 @@
 | C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 無 | 未補 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
 | C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
-| C9 | 背景完成未讀點（turn 在其他對話完成時點亮該列的暫態標記） | store/session.ts $unreadFinishedSessionIds、session-states.ts 的 busy→idle 邊 | 無 | 未補 |
+
+調研（2026-12-11）：C3–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C9 已以近似方式補齊（見已補）。
 
 ## D 設定分頁（阻斷級）
 
@@ -314,3 +315,18 @@ steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**未移�
 桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
+
+**背景完成未讀點（2026-12-11，C9，近似）**：桌面版用暫態的 busy→idle 邊
+（$unreadFinishedSessionIds）點亮在其他對話完成的列，下層是持久化的已讀水位與 explicit
+markers（session-unread.ts）。手機沒有跨對話的即時狀態：未讀光源改用閘道器自己的水位推導
+——persistence sqlite `session_unread` 明說「活動晚於 `last_read_at` 即未讀；NULL＝從未記錄
+＝已讀；0＝未讀」，且訊息路徑不寫旗標（`set_session_read` 註解），旗標在清單讀取時推導。
+手機版：`finishTurn` 先以 `setUnread` 保持目前對話的水位為最新（桌面版在對話保持選取時持續
+更新水位），再重載清單；對話抽屜每次展開也重載（`.task`）。因此在其他對話完成的列會在
+下一次刷新時點亮（`.attention` 態既有）。「全部標為已讀」維持清閘道器水位（C 批次既有
+行為）——先前 tracker 註記「C9 後應改清本機標記」的前提（本機標記）不適用此近似，該註記
+作廢。探針 `scripts/probe-session-unread.py` 六項全過（0.0 水位＝未讀、NULL＝已讀、
+PATCH 兩方向、標為已讀後新活動重新點亮）。**已知差異**：無即時邊——閒置時完成的列要等
+下次刷新（自身回合結束或抽屜展開）才亮；中斷路徑（cancelStreaming）未掛刷新；
+SessionsListView 分頁未加展開刷新（拉抬更新與 finishTurn 刷新已涵蓋）。型別檢查
+0 errors／22 warnings。

@@ -1129,6 +1129,19 @@ final class HermesStore {
         // The gateway takes one queued prompt when the turn ends, so the
         // mirror follows it out.
         if !queuedPrompts.isEmpty { queuedPrompts.removeFirst() }
+        // The desktop lights a finished row through its live busy→idle
+        // edge; the phone has no cross-session state, so the list reloads
+        // here and the gateway's watermark-derived flag (activity postdates
+        // last_read_at) paints whatever finished in the background. The open
+        // session's watermark is kept current first — the desktop keeps it
+        // current while a session stays selected — so the reload does not
+        // mark the chat just answered as unread.
+        Task {
+            if let session = sessions.first(where: { $0.id == currentSessionID }) {
+                await setUnread(session, unread: false)
+            }
+            await loadSessions()
+        }
     }
 
     func cancelStreaming() {

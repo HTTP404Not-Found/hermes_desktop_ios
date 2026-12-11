@@ -38,6 +38,10 @@ struct ChatHistoryDrawer: View {
             .shadow(color: .black.opacity(0.35), radius: Metrics.shadowFloating.radius, x: 6, y: 0)
         }
         .task(id: query) { await runSearch() }
+        // The drawer is rebuilt on every presentation: reload so rows that
+        // finished in the background carry the gateway's derived unread flag
+        // by the time the reader looks (the desktop lights them live).
+        .task { await store.loadSessions() }
     }
 
     // MARK: - Pieces
