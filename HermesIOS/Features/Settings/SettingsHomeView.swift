@@ -73,6 +73,16 @@ struct SettingsHomeView: View {
                 systemImage: "person.2.badge.gearshape.fill", tint: Primitive.blueInkDark,
                 keywords: ["delegation", "subagent", "子代理", "routing"]
             ),
+            SettingsEntry(
+                id: "workspace", title: "工作區", subtitle: "工作目錄、儲存庫探索與執行環境",
+                systemImage: "folder.fill", tint: Primitive.mintDeep,
+                keywords: ["workspace", "工作目錄", "cwd", "repo", "掃描", "scan", "shell", "執行"]
+            ),
+            SettingsEntry(
+                id: "browser", title: "瀏覽器", subtitle: "瀏覽器設定檔與私人網址",
+                systemImage: "globe", tint: Primitive.blue,
+                keywords: ["browser", "瀏覽器", "chrome", "私人網址", "private url"]
+            ),
         ]),
         Group(id: "system", title: "系統", entries: [
             SettingsEntry(
@@ -214,6 +224,10 @@ struct SettingsHomeView: View {
             NavigationLink { MemorySettingsView() } label: { row(entry) }
         case "delegation":
             NavigationLink { DelegationSettingsView() } label: { row(entry) }
+        case "workspace":
+            NavigationLink { WorkspaceSettingsView() } label: { row(entry) }
+        case "browser":
+            NavigationLink { BrowserSettingsView() } label: { row(entry) }
         case "plugins":
             NavigationLink { PluginsSettingsView() } label: { row(entry) }
         case "billing":

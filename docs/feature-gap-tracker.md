@@ -29,9 +29,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| D2 | 設定 Workspace 分頁（terminal.cwd、repo scan、code execution、shell、env、file_read_max_chars） | settings/constants.ts:738-752 | 全無 | 未補 |
 | D3 | 設定 Safety 分頁（approvals、allowlist、redact、private urls、checkpoints） | settings/constants.ts:753-766 | 全無 | 未補 |
-| D4 | 設定 Browser 分頁（use_real_profile、allow_private_urls、auto_local） | settings/constants.ts:767-772 | 全無 | 未補 |
 | D5 | 通知設定（Alerts／Sounds） | settings/other-subpages.tsx:23-26 | 無 | 未補 |
 | D6 | 設定 Sessions「預設工作目錄」 | settings/other-subpages.tsx:27-30 | 無 | 未補 |
 
@@ -261,3 +259,16 @@ personalities／agent.personalities 自訂名，過濾執行期視為「無人�
 文案取自桌面版繁體語系（人格／時區／推理區塊／圖片附件與四段說明）。型別檢查
 0 errors／22 warnings。**未移植（已知差異）**：人格的自訂新增／編輯／刪除對話框
 （桌面版 PersonalityField 可建立 personalities 項目）、時區的時區清單選擇器。
+**設定 Workspace 與 Browser 分頁（2026-12-11，D2／D4）**：桌面版 settings/constants.ts 的
+workspace 區段（terminal.cwd、desktop.repo_scan_enabled、desktop.repo_scan_roots、
+desktop.repo_scan_exclude_paths、code_execution.mode、terminal.persistent_shell、
+terminal.env_passthrough、file_read_max_chars）與 browser 區段（browser.use_real_profile、
+browser.allow_private_urls、browser.auto_local_for_private_urls），各拆成 config-subpages.ts
+的子頁（專案與探索／Shell 環境／檔案與執行；瀏覽器設定檔／本機與私人網址）。iOS：新檔
+`Features/Settings/WorkspaceSettingsView.swift`＋`Features/Settings/BrowserSettingsView.swift`
+＋設定首頁「代理」群兩個入口；`SettingsSupport.swift` 新增共用的 `SettingsConfigListField`
+（清單型欄位：新增／移除項目）並補 `SettingsFieldFallback` 的型別表（這些鍵在舊閘道器沒有
+schema 時仍有對應型別）。code_execution.mode 沿用桌面版 ENUM_OPTIONS（project／strict，
+schema 宣告 select 時以 schema 為準）。文案取自桌面版繁體語系。型別檢查 0 errors／22 warnings。
+**已知呈現差異**：清單型欄位（掃描根目錄、排除路徑）以新增／移除的清單呈現，工作目錄以
+文字欄位輸入。

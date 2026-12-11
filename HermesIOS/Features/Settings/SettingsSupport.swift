@@ -65,6 +65,20 @@ enum SettingsFieldFallback {
         "stt.streaming": .toggle,
         "stt.echo_transcripts": .toggle,
         "tts.provider": .choice(["edge", "elevenlabs", "openai", "xai", "minimax", "mistral", "gemini", "neutts", "kittentts", "piper"]),
+        // Chat
+        "timezone": .text,
+        "agent.image_input_mode": .choice(["auto", "native", "text"]),
+        // Workspace
+        "terminal.cwd": .text,
+        "desktop.repo_scan_enabled": .toggle,
+        "terminal.persistent_shell": .toggle,
+        "terminal.env_passthrough": .toggle,
+        "code_execution.mode": .choice(["project", "strict"]),
+        "file_read_max_chars": .number,
+        // Browser
+        "browser.use_real_profile": .toggle,
+        "browser.allow_private_urls": .toggle,
+        "browser.auto_local_for_private_urls": .toggle,
         // Memory
         "memory.memory_enabled": .toggle,
         "memory.user_profile_enabled": .toggle,
@@ -268,6 +282,81 @@ struct SettingsConfigField: View {
         let trimmed = draft.trimmingCharacters(in: .whitespaces)
         guard trimmed != currentValue else { return }
         Task { await store.set(path, to: .string(trimmed)) }
+    }
+}
+
+// MARK: - Config list field
+
+/// One config field that holds a list of strings — the folders to scan, the
+/// paths to skip, the commands to allow.
+struct SettingsConfigListField: View {
+    let store: SettingsStore
+    let path: String
+    var title: String
+    var subtitle: String?
+    var placeholder: String
+
+    @State private var draft: String = ""
+
+    private var items: [String] {
+        (store.list(at: path) ?? []).compactMap(\.string)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Typo.body)
+                    .foregroundStyle(Palette.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textTertiary)
+                }
+            }
+
+            ForEach(items, id: \.self) { item in
+                HStack(spacing: 8) {
+                    Text(item)
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button {
+                        remove(item)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("移除 " + item)
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField(placeholder, text: $draft)
+                    .font(Typo.field)
+                    .onSubmit { add() }
+                Button("新增") { add() }
+                    .font(Typo.caption)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Primitive.blue)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func add() {
+        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !items.contains(value) else { return }
+        draft = ""
+        Task { await store.set(path, to: .array((items + [value]).map { HermesValue.string($0) })) }
+    }
+
+    private func remove(_ item: String) {
+        let kept = items.filter { $0 != item }
+        Task { await store.set(path, to: .array(kept.map { HermesValue.string($0) })) }
     }
 }
 
