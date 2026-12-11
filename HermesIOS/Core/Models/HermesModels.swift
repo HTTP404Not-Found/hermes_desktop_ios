@@ -156,16 +156,33 @@ enum HermesCoding {
 
     /// A JSON key as the Swift property it feeds: `last_active` → `lastActive`,
     /// `tool_call_id` → `toolCallID`.
+    ///
+    /// The abbreviations are spelled in capitals on both sides — the gateway
+    /// writes `actual_cost_usd` and the model spells it `actualCostUSD`. A
+    /// conversion that only camel-cases the key ends up at `actualCostUsd`,
+    /// which never matches: the field stays empty, the row never reports
+    /// spend, and the cost readout never appears.
     static func propertyKey(for raw: String) -> String {
         let parts = raw.split(separator: "_", omittingEmptySubsequences: false)
         guard parts.count > 1 else { return raw }
         var key = String(parts[0])
         for part in parts.dropFirst() where !part.isEmpty {
-            key += part.prefix(1).uppercased() + part.dropFirst()
+            if initialisms.contains(part.prefix(1).uppercased() + part.dropFirst().lowercased()) {
+                key += part.uppercased()
+            } else {
+                key += part.prefix(1).uppercased() + part.dropFirst()
+            }
         }
-        if key.hasSuffix("Id") { key = String(key.dropLast(2)) + "ID" }
         return key
     }
+
+    /// The abbreviations the models spell in capitals.
+    ///
+    /// Only the ones this app's own field names use: `…ID` and `…USD`. The
+    /// rest stay camel case on purpose — `logoUrl`, `hasApiKey` and
+    /// `skillMd` are spelled that way in their models, and capitalising them
+    /// would stop those fields from decoding.
+    private static let initialisms: Set<String> = ["Id", "Usd"]
 
     /// One timestamp parser for every payload shape the gateway sends.
     ///

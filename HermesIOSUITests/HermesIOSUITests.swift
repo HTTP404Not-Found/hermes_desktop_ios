@@ -1364,18 +1364,44 @@ final class HermesIOSUITests: XCTestCase {
         XCTAssertTrue(filter.waitForExistence(timeout: 10), "the list has no filter button")
         filter.tap()
 
-        // The row fields.
+        // The row fields. The preview is a card line: the desktop does not
+        // offer the field while the rows are one-line
+        // (apps/desktop/src/app/chat/sidebar/filter-menu.tsx:221-232), and
+        // the phone ships the one-line rows.
         XCTAssertTrue(
             app.staticTexts["顯示"].firstMatch.waitForExistence(timeout: 5),
             "the panel has no row-field section"
         )
-        for title in ["預覽", "已更新", "詞元數", "費用", "設定檔"] {
+        for title in ["已更新", "詞元數", "費用", "設定檔"] {
             XCTAssertTrue(
                 app.buttons[title].firstMatch.waitForExistence(timeout: 5),
                 "the panel has no \(title) field"
             )
         }
+        XCTAssertFalse(
+            app.buttons["預覽"].firstMatch.exists,
+            "the preview is offered while the rows are one-line"
+        )
         shot("sessions-filter-fields")
+
+        // The inbox-style card is the only shape with room for the preview,
+        // so turning it on brings the field back.
+        let cardStyle = app.switches
+            .matching(NSPredicate(format: "label CONTAINS %@", "收件匣樣式"))
+            .firstMatch
+        XCTAssertTrue(cardStyle.waitForExistence(timeout: 5), "the panel has no inbox-style switch")
+        cardStyle.tap()
+        XCTAssertTrue(
+            app.buttons["預覽"].firstMatch.waitForExistence(timeout: 5),
+            "the preview did not come back with the inbox style"
+        )
+        shot("sessions-filter-card-style")
+        cardStyle.tap()
+        sleep(1)
+        XCTAssertFalse(
+            app.buttons["預覽"].firstMatch.exists,
+            "the preview stayed with the one-line rows"
+        )
 
         // The status buckets. The phone has no source for the desktop's
         // needs-input bucket, so four of the five are here.

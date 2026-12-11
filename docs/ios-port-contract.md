@@ -89,6 +89,12 @@
    （`apps/desktop/src/api/sessions.ts`），手機版要一致就得讓 `postRaw` 也讀
    `HermesProfile.shared`。`postRaw` 把 URL 的組法寫死在方法本體裡，extension 無法改寫
    方法本體，沒有 extension 點。
+   **例外（2026-12-12，第十六處）**：E1 批次觸及 `Core/Models/HermesModels.swift` 的
+   `HermesCoding.propertyKey`：閘道器寫 `actual_cost_usd`，模型寫 `actualCostUSD`，
+   而轉換只做 camel case 時會得到 `actualCostUsd`——對不上就是永遠解不出來，花費欄位
+   永遠是 0，列上的花費與篩選面板的「費用」也就不會出現。改成逐段判斷這個 app 自己用大寫
+   拼的縮寫（`Id`→`ID`、`Usd`→`USD`；`logoUrl`、`hasApiKey`、`skillMd` 那些維持 camel
+   case）。這個轉換是 Core 內的封閉函式，沒有 extension 點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
