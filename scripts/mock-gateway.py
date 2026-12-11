@@ -3901,19 +3901,19 @@ class SocketSession:
             # A queued admission waits in the owner's FIFO: it is no user row
             # and starts no turn — the gateway runs it when the turn ends.
             if params.get("queued") is True:
-                with LOCK:
-                    STATE["queued_prompts"].setdefault(stored, []).append(text)
-                # Two receipt shapes, and a client has to read both: a
-                # gateway that owns the session queues the row in place and
-                # answers the status alone
-                # (tui_gateway/session_auto_continue.py:400-455), while a row
-                # forwarded to the owning gateway carries the admission id
-                # (tui_gateway/methods_prompt.py:778).
+                # The gateway's contract for prompt.submit names four statuses
+                # (tui_gateway/contracts/prompt_voice.py:54-82): a running
+                # turn queues the row and answers "queued" ALONE — an
+                # admission id only when the row was admitted into the OWNER's
+                # ledger (tui_gateway/methods_prompt.py:778) — while an idle
+                # session runs the prompt at once and answers "streaming"
+                # (tui_gateway/methods_prompt.py:1011).
                 if self.turn_thread and self.turn_thread.is_alive():
+                    with LOCK:
+                        STATE["queued_prompts"].setdefault(stored, []).append(text)
                     self.result(request_id, {"status": "queued"})
-                else:
-                    self.result(request_id, {"status": "queued", "admission_id": f"adm-{uuid.uuid4().hex}"})
-                return
+                    return
+                # Idle: fall through to the ordinary submit, which runs it.
             with LOCK:
                 if find_session(stored) is None:
                     override = STATE["create_model_overrides"].pop(stored, None)

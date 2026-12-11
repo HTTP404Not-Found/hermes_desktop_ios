@@ -51,12 +51,28 @@ async def probe(port: int) -> int:
             print("FAIL: session.create answered no runtime id", json.dumps(created, ensure_ascii=False))
             return 1
 
-        queued = await call(ws, next_id, "prompt.submit", session_id=runtime, text="排入佇列的訊息", queued=True)
-        receipt = queued.get("result") or {}
-        admission = receipt.get("admission_id") or ""
-        print("queued admission ->", receipt.get("status"), admission)
-        if not admission:
-            print("FAIL: a queued admission carried no admission id:", json.dumps(queued, ensure_ascii=False))
+        # An idle session runs the prompt at once: the queued flag only
+        # matters while a turn runs (tui_gateway/methods_prompt.py:1011
+        # answers "streaming").
+        ran = await call(ws, next_id, "prompt.submit", session_id=runtime, text="閒置時排入的訊息", queued=True)
+        ran_receipt = ran.get("result") or {}
+        print("queued while idle ->", ran_receipt.get("status"), ran_receipt.get("admission_id") or "")
+        if ran_receipt.get("status") != "streaming":
+            print("FAIL: an idle queued submit did not run at once:", json.dumps(ran, ensure_ascii=False))
+            failures += 1
+
+        # A running turn: the gateway queues the message into the owner's
+        # FIFO and answers the status ALONE — no admission id
+        # (tui_gateway/session_auto_continue.py:400-455). A client that only
+        # reads the admission id would call this a failure.
+        busy = await call(ws, next_id, "prompt.submit", session_id=runtime, text="忙碌時排入的訊息", queued=True)
+        busy_receipt = busy.get("result") or {}
+        print("queued while busy ->", busy_receipt.get("status"), busy_receipt.get("admission_id") or "")
+        if busy_receipt.get("status") != "queued":
+            print("FAIL: a busy queued submit was not queued:", json.dumps(busy, ensure_ascii=False))
+            failures += 1
+        if busy_receipt.get("admission_id"):
+            print("FAIL: the busy path answered an admission id; the real gateway does not")
             failures += 1
 
         steered = await call(ws, next_id, "session.steer", session_id=runtime, text="引導", execution_generation=7)
@@ -78,24 +94,6 @@ async def probe(port: int) -> int:
         print("usage report ->", output.replace("\n", " | "))
         if not output:
             print("FAIL: the usage report carried no output:", json.dumps(report, ensure_ascii=False))
-            failures += 1
-
-        # A running turn: the gateway queues the message into the owner's
-        # FIFO and answers the status ALONE — no admission id
-        # (tui_gateway/session_auto_continue.py:400-455). A client that only
-        # reads the admission id would call this a failure.
-        started = await call(ws, next_id, "prompt.submit", session_id=runtime, text="先跑一輪")
-        if (started.get("result") or {}).get("status") != "streaming":
-            print("FAIL: the turn did not start:", json.dumps(started, ensure_ascii=False))
-            failures += 1
-        busy = await call(ws, next_id, "prompt.submit", session_id=runtime, text="忙碌時排入的訊息", queued=True)
-        busy_receipt = busy.get("result") or {}
-        print("queued while busy ->", busy_receipt.get("status"), busy_receipt.get("admission_id") or "")
-        if busy_receipt.get("status") != "queued":
-            print("FAIL: a busy queued submit was not queued:", json.dumps(busy, ensure_ascii=False))
-            failures += 1
-        if busy_receipt.get("admission_id"):
-            print("FAIL: the busy path answered an admission id; the real gateway does not")
             failures += 1
     return failures
 

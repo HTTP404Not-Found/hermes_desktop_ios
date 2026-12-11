@@ -2182,16 +2182,27 @@ extension HermesStore {
             slashNote("這個對話還沒有開始，先送一則訊息再引導。")
             return
         }
-        guard await queuePrompt(text, sessionID: sessionID) else {
+        switch await queuePrompt(text, sessionID: sessionID) {
+        case .queued:
+            // A running turn that could not be steered lost the race with its
+            // own end; the words wait for the next turn either way.
+            if isStreaming {
+                slashNote("引導遭拒 — 沒有進行中的回合，已排入下一回合")
+            } else {
+                slashNote("目前沒有進行中的回合 — 已排入下一回合：「\(preview)」")
+            }
+        case .ran:
+            // The turn ended between the two attempts, so the gateway ran the
+            // message at once: nothing waits in the queue and the reply comes
+            // back as a turn of its own.
+            await adoptRunningTurn()
+            slashNote("這輪已結束，訊息直接送出。")
+        case .applied:
+            slashNote("引導已送達。")
+        case .rejected:
             slashNote("無法將訊息排入佇列")
-            return
-        }
-        // A running turn that could not be steered lost the race with its own
-        // end; the words wait for the next turn either way.
-        if isStreaming {
-            slashNote("引導遭拒 — 沒有進行中的回合，已排入下一回合")
-        } else {
-            slashNote("目前沒有進行中的回合 — 已排入下一回合：「\(preview)」")
+        case nil:
+            slashNote("無法將訊息排入佇列")
         }
     }
 
@@ -2227,54 +2238,83 @@ extension HermesStore {
             slashNote("這個對話還沒有開始，先送一則訊息再排入佇列。")
             return
         }
-        guard await queuePrompt(text, sessionID: sessionID) else {
+        switch await queuePrompt(text, sessionID: sessionID) {
+        case .queued:
+            slashNote("已排入佇列：「\(Self.slashPreview(text))」")
+        case .ran:
+            // The session was idle, so the gateway ran the message at once:
+            // nothing waits in the queue.
+            slashNote("這輪已結束，訊息直接送出。")
+        case .applied:
+            slashNote("訊息已引導進目前這一輪。")
+        case .rejected:
             slashNote("無法將訊息排入佇列")
-            return
+        case nil:
+            slashNote("無法將訊息排入佇列")
         }
-        slashNote("已排入佇列：「\(Self.slashPreview(text))」")
     }
 
     /// Hand a prompt to the gateway's queue.
     ///
-    /// The answer is the admission receipt: success is the admission id, never
-    /// the status — a receipt queued while busy reads `queued`, one admitted
-    /// while idle is scheduled at once and reads `started` (the classic CLI
-    /// reads the same key, hermes_cli/gateway_queue.py submit_queued).
-    @discardableResult
-    private func queuePrompt(_ text: String, sessionID: String) async -> Bool {
+    /// The receipt is the answer, and the gateway's contract for
+    /// `prompt.submit` names four statuses
+    /// (tui_gateway/contracts/prompt_voice.py:54-82): `queued` — the row is
+    /// waiting in the owner's FIFO, with an admission id only when it was
+    /// admitted into the OWNER's ledger (tui_gateway/methods_prompt.py:778) —
+    /// `streaming` — the session was idle, so the gateway ran the prompt at
+    /// once (tui_gateway/methods_prompt.py:1011) — and `steered` /
+    /// `redirected`, where the gateway applied the text to the running turn.
+    private func queuePrompt(_ text: String, sessionID: String) async -> QueueOutcome? {
         do {
             let result = try await socket.call("prompt.submit", params: [
                 "session_id": .string(sessionID),
                 "text": .string(text),
                 "queued": .bool(true),
             ])
-            let receipt = Self.readQueueReceipt(result)
-            guard receipt.admitted else { return false }
-            // Only a row the gateway calls queued belongs in the mirror: a
-            // prompt admitted while the session was idle runs at once and
-            // must not stay in the queue panel.
-            if receipt.queued { queuedPrompts.append(text) }
-            return true
+            let outcome = Self.readQueueReceipt(result)
+            // Only a row the gateway calls queued belongs in the mirror.
+            if outcome == .queued { queuedPrompts.append(text) }
+            return outcome
         } catch {
-            return false
+            return nil
         }
     }
 
-    /// What the gateway's queued submit answered.
+    /// What the gateway did with a queued submit.
     ///
-    /// The receipt is the answer, and it has two shapes: a gateway that owns
-    /// the session queues the row in place and answers `status: "queued"`
-    /// (tui_gateway/session_auto_continue.py:400-455), while a row forwarded
-    /// to the owning gateway carries the admission id
-    /// (tui_gateway/methods_prompt.py:778). An idle session admits the
-    /// prompt at once — that receipt reads `started` with its admission id
-    /// (gateway/session_contract.py:53-60) — and that one is not queued.
-    private static func readQueueReceipt(_ result: HermesValue) -> (admitted: Bool, queued: Bool) {
-        let status = result.object?["status"]?.string ?? ""
-        let admission = result.object?["admission_id"]?.string ?? ""
-        if status == "queued" { return (true, true) }
-        if !admission.isEmpty { return (true, status != "started") }
-        return (false, false)
+    /// The receipt is the answer, and the gateway's contract for
+    /// `prompt.submit` names four statuses
+    /// (tui_gateway/contracts/prompt_voice.py:54-82): `queued` — the row
+    /// waits in the owner's FIFO, with an admission id only when it was
+    /// admitted into the OWNER's ledger (tui_gateway/methods_prompt.py:778) —
+    /// `streaming` — the session was idle, so the gateway ran the prompt at
+    /// once (tui_gateway/methods_prompt.py:1011) — and `steered` /
+    /// `redirected`, where the gateway applied the text to the running turn.
+    private enum QueueOutcome {
+        /// The row waits in the gateway's FIFO.
+        case queued
+        /// The gateway ran the message right away.
+        case ran
+        /// The gateway applied the message to the running turn.
+        case applied
+        /// The gateway refused it.
+        case rejected
+    }
+
+    /// Read the gateway's answer to a queued submit.
+    ///
+    /// The status is the answer; the admission id is not — it rides along only
+    /// when the row was admitted into the OWNER's ledger
+    /// (tui_gateway/methods_prompt.py:778), and a gateway that owns the
+    /// session queues the row in place and answers the status alone
+    /// (tui_gateway/session_auto_continue.py:400-455).
+    private static func readQueueReceipt(_ result: HermesValue) -> QueueOutcome {
+        switch result.object?["status"]?.string ?? "" {
+        case "queued": return .queued
+        case "streaming": return .ran
+        case "steered", "redirected": return .applied
+        default: return .rejected
+        }
     }
 
     /// Hand a message to the gateway's queue while a turn is running.
@@ -2316,22 +2356,29 @@ extension HermesStore {
                 "text": .string(prompt),
                 "queued": .bool(true),
             ])
-            let receipt = Self.readQueueReceipt(result)
-            guard receipt.admitted else {
+            let outcome = Self.readQueueReceipt(result)
+            guard outcome != .rejected else {
                 slashNote("無法將訊息排入佇列")
                 return
             }
             pendingImages.removeAll { images.contains($0) }
             pendingFiles.removeAll { files.contains($0) }
             draft = ""
-            if receipt.queued {
+            switch outcome {
+            case .queued:
                 queuedPrompts.append(prompt)
                 slashNote("已排入佇列：「\(Self.slashPreview(prompt))」")
-            } else {
+            case .ran:
                 // The turn ended between the tap and the submit, so the
                 // gateway ran the message right away: nothing is queued and
                 // the reply comes back as a turn of its own.
                 await adoptRunningTurn()
+            case .applied:
+                // The gateway steered the running turn with it, so the text
+                // joins the turn that is already running.
+                slashNote("訊息已引導進目前這一輪。")
+            case .rejected:
+                slashNote("無法將訊息排入佇列")
             }
         } catch {
             slashNote("無法將訊息排入佇列")
