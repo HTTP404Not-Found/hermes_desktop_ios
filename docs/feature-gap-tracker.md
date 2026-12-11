@@ -14,7 +14,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| B3 | 工具列語意標題／subtitle／四態 | tool/fallback-model/index.ts:151,706 | 只有原始工具名 | 未補 |
 | B4 | 工具執行分組（run grouping） | tool/fallback.tsx:1099-1177 | 逐一渲染 | 未補 |
 | B6 | Sticky prompt clip | user-message.tsx:705-712 | 無 | 未補 |
 | B7 | 對話／語音狀態 pill | lib/wake-indicator.ts:5 | 語音未接線 | 未補 |
@@ -170,4 +169,20 @@ resume-exhausted-overlay.tsx 的兩條出路相同；輸入框被不透明覆蓋
 才渲染成卡片，**沒有插件認領時顯示該列的文字**（plugin-card.tsx:10-12、transcript-directive.tsx:122-125）；
 手機沒有插件宿主，`transcript(from:)` 對非 tool 列一律建回合並取 resolvedText，走的正是桌面版
 自己的純文字回退。認領式 directive 渲染需桌面插件宿主，**不可移植**（已記錄）。型別檢查
+0 errors／22 warnings。
+
+**工具列語意標題（2026-12-11，B3）**：新檔 `Features/Chat/ToolTitleModel.swift` — 23 個已知工具
+（TOOL_META 的圖示轉 SF Symbols：globe／questionmark.circle／clock／pencil／terminal／photo／
+folder／brain.head.profile／doc／magnifyingglass／eye／wrench.and.screwdriver）與 zh.ts
+assistant.tool.titles 的 done／pending 文案（簡轉繁，如「已讀取檔案」「正在讀取檔案」）。
+ToolCallCard 改收 `output` 參數：標題＝語意標題（有結果或 succeeded 用 done 文案、否則
+pending），圖示＝工具自己的圖示（不再是狀態圖示），色號與標籤改依狀態推導（新增「提示」
+「警告」兩態：read_file 的「File not found」→提示、memory 失敗→警告、其餘失敗→失敗；
+無結果時依 call.state）。Subtitle＝目標推導（read_file→basename＋L{offset}[-{offset+limit-1}]、
+terminal／execute_code→指令首行、edit／write／patch→basename、web_search→query、
+web_extract→url、search_files→query／pattern、list_files→path）。未知工具走桌面版 titleForTool
+回退：去 browser_／web_ 前綴、底線分字大寫組句（browser_fetch_data→Browser Fetch Data），
+執行中加「正在執行」與前綴（瀏覽器／網頁）。ToolActivityStrip 直播條同步用語意標題。
+無 Core 變更→無契約例外。**未移植（已知差異）**：terminal「僅 exit code 1」的提示態
+（需要 exit-code 結果結構）、readFileLineLabel 的 content 行號解析分支。型別檢查
 0 errors／22 warnings。

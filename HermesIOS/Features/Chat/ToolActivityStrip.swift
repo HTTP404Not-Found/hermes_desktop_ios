@@ -16,7 +16,7 @@ struct ToolActivityStrip: View {
             if let call = activeCall, call.state == .running {
                 PulseBars(tint: accent)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(call.name)
+                    Text(ToolTitleModel.title(for: call.name, running: true))
                         .font(Typo.monoTitle)
                         .foregroundStyle(Palette.textPrimary)
                     Text("執行中…")

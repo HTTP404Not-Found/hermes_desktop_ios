@@ -162,7 +162,7 @@ struct MessageRow: View {
 
                 ForEach(turn.toolCalls) { call in
                     if !store.dismissedToolRows.contains(call.id) {
-                        ToolCallCard(call: call, accent: accent)
+                        ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
                         if let result = turn.toolResults[call.id] {
                             ToolResultView(result: result)
                         }
@@ -191,7 +191,7 @@ struct MessageRow: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(turn.toolCalls) { call in
                     if !store.dismissedToolRows.contains(call.id) {
-                        ToolCallCard(call: call, accent: accent)
+                        ToolCallCard(call: call, accent: accent, output: turn.toolResults[call.id])
                         if let result = turn.toolResults[call.id] {
                             ToolResultView(result: result)
                         }
@@ -209,25 +209,46 @@ struct MessageRow: View {
 struct ToolCallCard: View {
     var call: HermesToolCall
     var accent: Color = Primitive.blue
+    /// The result once the gateway has one; it decides the row's status and
+    /// feeds the semantic title (B3).
+    var output: HermesToolResult? = nil
 
     @Environment(HermesStore.self) private var store
     @State private var expanded = false
 
+    /// The row's status, derived the way the desktop's toolStatus does: the
+    /// result decides success/notice/warning/error; without one the call's
+    /// own state does.
+    private var status: ToolRowStatus {
+        ToolTitleModel.status(call: call, output: output)
+    }
+
+    /// The semantic title: done wording once the result is in, pending while
+    /// the call is still running.
+    private var semanticTitle: String {
+        let finished = output != nil || call.state == .succeeded
+        return ToolTitleModel.title(for: call.name, running: !finished)
+    }
+
     private var stateTint: Color {
-        switch call.state {
+        switch status {
         case .pending: return Palette.textTertiary
         case .running: return Primitive.blue
-        case .succeeded: return Palette.badgeGreen
-        case .failed: return Palette.badgeRed
+        case .success: return Palette.badgeGreen
+        case .notice: return Palette.textSecondary
+        case .warning: return Primitive.orange
+        case .error: return Palette.badgeRed
         }
     }
 
     private var stateLabel: String {
-        switch call.state {
+        switch status {
         case .pending: return "等待中"
         case .running: return "執行中"
-        case .succeeded: return "完成"
-        case .failed: return "失敗"
+        case .success: return "完成"
+        case .notice: return "提示"
+        case .warning: return "警告"
+        case .error: return "失敗"
         }
     }
 
@@ -242,11 +263,20 @@ struct ToolCallCard: View {
                         .foregroundStyle(stateTint)
                         .frame(width: 18)
 
-                    Text(call.name)
+                    Text(semanticTitle)
                         .font(Typo.monoTitle)
                         .foregroundStyle(Palette.textPrimary)
 
-                    if call.state == .running {
+                    if let subtitle = ToolTitleModel.subtitle(call: call, output: output),
+                       !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(Typo.micro)
+                            .foregroundStyle(Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    if status == .running {
                         PulseBars(tint: stateTint)
                     }
 
@@ -306,13 +336,10 @@ struct ToolCallCard: View {
         }
     }
 
+    /// The tool's own icon (the desktop's TOOL_META), not a state icon — the
+    /// status shows through the tint and label the way the desktop's does.
     private var symbol: String {
-        switch call.state {
-        case .pending: return "clock"
-        case .running: return "arrow.triangle.2.circlepath"
-        case .succeeded: return "checkmark.circle.fill"
-        case .failed: return "xmark.circle.fill"
-        }
+        ToolTitleModel.symbol(for: call.name)
     }
 }
 
