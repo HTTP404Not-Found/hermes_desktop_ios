@@ -238,7 +238,7 @@ struct ChatHistoryDrawer: View {
     }
 
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: items, mode: grouping.mode, projects: store.projects)
+        SessionGrouping.groups(from: items, mode: grouping.mode, projects: store.projects, currentSessionID: store.currentSessionID)
     }
 
     /// The keys of every group, so all of them can be folded at once.

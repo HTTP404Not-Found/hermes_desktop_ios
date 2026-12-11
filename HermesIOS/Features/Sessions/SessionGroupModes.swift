@@ -60,13 +60,14 @@ extension SessionGrouping {
         from items: [SessionListItem],
         mode: SessionGroupingMode,
         projects: [HermesProject] = [],
+        currentSessionID: String? = nil,
         now: Date = Date()
     ) -> [SessionGroup] {
         switch mode {
         case .date: return groups(from: items, now: now)
         case .project: return projectGroups(from: items, projects: projects)
         case .profile: return profileGroups(from: items)
-        case .status: return statusGroups(from: items)
+        case .status: return statusGroups(from: items, currentSessionID: currentSessionID)
         }
     }
 
@@ -133,13 +134,14 @@ extension SessionGrouping {
     /// The status lanes.
     ///
     /// The desktop buckets the conversations by needs-input / working /
-    /// unread / draft / idle. The phone knows the empty draft and the four
-    /// states it renders; the needs-input bucket needs a waiting-for-answer
-    /// state the phone has no source for.
-    static func statusGroups(from items: [SessionListItem]) -> [SessionGroup] {
+    /// unread / draft / idle. The phone has the four states it renders plus
+    /// the open empty conversation it calls a draft; the needs-input bucket
+    /// needs a waiting-for-answer state the phone has no source for, and the
+    /// failed conversations get a lane of their own.
+    static func statusGroups(from items: [SessionListItem], currentSessionID: String?) -> [SessionGroup] {
         var rows: [String: [SessionListItem]] = [:]
         for item in items {
-            rows[statusKey(for: item), default: []].append(item)
+            rows[statusKey(for: item, currentSessionID: currentSessionID), default: []].append(item)
         }
         let order = ["working", "unread", "draft", "failed", "idle"]
         let titles = [
@@ -161,13 +163,22 @@ extension SessionGrouping {
     }
 
     /// Which lane a conversation belongs to.
-    private static func statusKey(for item: SessionListItem) -> String {
-        if (item.session.messageCount ?? 0) == 0 { return "draft" }
+    private static func statusKey(for item: SessionListItem, currentSessionID: String?) -> String {
         switch item.status {
         case .busy: return "working"
         case .attention: return "unread"
         case .error: return "failed"
-        case .idle: return "idle"
+        case .idle:
+            // The desktop's draft is the conversation that is open but has
+            // never been sent to (store/session-states.ts, `$draftSessionIds`),
+            // and it is the weakest of the states: whatever happens next
+            // speaks over it. A listed conversation with no messages is idle,
+            // not a draft.
+            if let currentSessionID, item.session.id == currentSessionID,
+               (item.session.messageCount ?? 0) == 0 {
+                return "draft"
+            }
+            return "idle"
         }
     }
 

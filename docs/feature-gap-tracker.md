@@ -19,10 +19,11 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
+| C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 只有專案層級的分欄 | 部分 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
 | C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
 
-調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（見已補，以專案層級分組近似，資料夾與 worktree 子節點待 C6）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）仍待移植。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 部分補齊（專案層級的分欄已補，資料夾與 worktree 子節點待 C6）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）仍待移植。
 
 ## D 設定分頁（阻斷級）
 
@@ -344,7 +345,7 @@ projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專�
 `projectID`，分組用不到 lane；桌面版的拖曳（C5）等專案分組的畫面存在才有意義。型別檢查
 0 errors／22 warnings。
 
-**專案分組與分組模式（2026-12-11，C4／E2，近似）**：桌面版的側邊欄篩選選單可以決定對話怎麼
+**分組模式（2026-12-11，E2；C4 部分）**：桌面版的側邊欄篩選選單可以決定對話怎麼
 分組（filter-menu.tsx 的分組模式：date／profile／project／status），iPhone 版只有依日期。iOS：新檔
 `Features/Sessions/SessionGroupModes.swift`（`SessionGroupingMode` 四種模式＋`SessionGroupingStore`
 （UserDefaults `list-grouping`，對話清單與聊天抽屜共用））＋ `SessionGrouping` 的專案／設定檔／
@@ -356,4 +357,6 @@ projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專�
 分組依對話的 profile，空的歸「預設」。型別檢查 0 errors／22 warnings。**已知差異**：桌面版的專案樹
 含資料夾與 worktree 子節點（隨 C6 移植），手機版目前是專案層級的分欄；狀態分組方面，桌面版的五個
 分組是 needs-input／working／unread／draft／idle，手機端有其中四個（working／unread／draft／idle）
-並多了一個自己才有的 failed，needs-input 在手機端沒有可讀的狀態，所以沒有這一欄。
+並多了一個自己才有的 failed，needs-input 在手機端沒有可讀的狀態，所以沒有這一欄；草稿桶在桌面版是
+「開著但還沒送出任何一輪」的對話（store/session-states.ts 的 `$draftSessionIds`），手機版取「目前
+開著、還沒有任何訊息」的那場對話——清單裡其他零訊息的對話歸閒置。

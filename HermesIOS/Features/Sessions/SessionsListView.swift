@@ -495,7 +495,7 @@ struct SessionsListView: View {
     }
 
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: displayedItems, mode: grouping.mode, projects: store.projects)
+        SessionGrouping.groups(from: displayedItems, mode: grouping.mode, projects: store.projects, currentSessionID: store.currentSessionID)
     }
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
