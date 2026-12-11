@@ -99,9 +99,9 @@ struct SettingsHomeView: View {
                 keywords: ["safety", "安全性", "核准", "approval", "允許清單", "allowlist", "隱私", "privacy", "密鑰", "檢查點", "checkpoint"]
             ),
             SettingsEntry(
-                id: "sessions", title: "工作階段", subtitle: "新對話的預設工作目錄",
+                id: "sessions", title: "工作階段", subtitle: "新對話的預設工作目錄與自動封存",
                 systemImage: "folder.badge.gearshape.fill", tint: Primitive.mintDeep,
-                keywords: ["sessions", "工作階段", "預設工作目錄", "cwd", "workspace", "資料夾", "folder"]
+                keywords: ["sessions", "工作階段", "預設工作目錄", "cwd", "workspace", "資料夾", "folder", "自動封存", "archive", "保留"]
             ),
         ]),
         Group(id: "system", title: "系統", entries: [

@@ -55,8 +55,11 @@ enum SettingsFieldFallback {
         "model_context_length": .number,
         "agent.reasoning_effort": .choice(reasoningEfforts),
         "agent.service_tier": .choice(["", "normal", "fast", "auto", "cold"]),
-        // Voice
-        "voice.voice_chat_mode": .choice(["", "push_to_talk", "vad", "open"]),
+        // Voice — the desktop's schema-side override (app/settings/constants.ts:256):
+        // "chained" is speech → text → Hermes → text → speech, "gpt-live" hands
+        // the microphone to a full-duplex voice model. The old list named modes
+        // this backend never had.
+        "voice.voice_chat_mode": .choice(["chained", "gpt-live"]),
         "voice.max_recording_seconds": .number,
         "voice.client_direct": .toggle,
         "voice.auto_tts": .toggle,
@@ -79,6 +82,12 @@ enum SettingsFieldFallback {
         "browser.use_real_profile": .toggle,
         "browser.allow_private_urls": .toggle,
         "browser.auto_local_for_private_urls": .toggle,
+        // Sessions — the gateway's own retention defaults
+        // (hermes_cli/config_defaults.py:2226-2230). The gateway's config
+        // schema publishes neither key, so the fallback table is the only way
+        // the phone can offer them.
+        "sessions.auto_archive": .toggle,
+        "sessions.auto_archive_days": .number,
         // Safety
         "approvals.mode": .choice(["manual", "smart", "off"]),
         "approvals.timeout": .number,
@@ -91,7 +100,13 @@ enum SettingsFieldFallback {
         "memory.user_profile_enabled": .toggle,
         "memory.memory_char_limit": .number,
         "memory.user_char_limit": .number,
-        "context.engine": .choice(["default", "custom"]),
+        // Context engine — the desktop's schema-side override
+        // (app/settings/constants.ts:238) lists "compressor", the built-in lossy
+        // summarizer, which the gateway's own schema leaves out
+        // (hermes_cli/web_server_config.py:146 offers "default"/"custom" only)
+        // even though it is the shipped default
+        // (hermes_cli/config_defaults.py:1248).
+        "context.engine": .choice(["compressor", "default", "custom"]),
         "compression.enabled": .toggle,
         "compression.threshold": .number,
         "compression.target_ratio": .number,

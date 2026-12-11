@@ -42,12 +42,12 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 只有全域 approvals.mode | 未補 |
+| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 全域已補（安全性頁的開關寫 approvals.mode）；單場對話的閃電按鈕未補 | 部分已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 無 | 未補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 只有字級大小 | 未補 |
-| G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 無 | 未補 |
+| G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器）；桌面版的「已封存對話」清單頁未補 | 已補（設定端） |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
 | G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |
 | G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 忙碌時送鍵變成停止鍵、鍵盤送出被忽略；只有 `/queue` 指令會排入 | 未補 |
@@ -64,7 +64,8 @@
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
-通知與音效設定、工作樹、繼續上次對話與切換設定檔、篩選與顯示面板。
+通知與音效設定、工作樹、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
+YOLO 與自動封存。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -433,3 +434,7 @@ per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上
 **手動排序、置頂專區、從清單匯出與兩種列樣式（2026-12-12，E6／E7／E10／E12）**：桌面版的側邊欄可以拖曳對話排出自己的順序、置頂的對話住在最上方的「已釘選」專區、長按選單可以直接匯出，而且列有單行與收件匣（卡片）兩種樣式。iOS：新檔 `Features/Sessions/SessionOrdering.swift`（六種排序含手動、`SessionOrderingStore` 記住排序鍵與手動順序、`SessionManualOrder` 的對帳與組內套用）與 `Features/Sessions/SessionPinning.swift`（置頂順序與解析）；`SessionsListView.swift` 多了「已釘選」專區（可收合、可自己排序）、一般分組濾掉已置頂的列、長按選單多「匯出」、工具列多「編輯」按鈕讓清單進入搬移模式。排序選單的手動項只有在那個順序生效時才出現（filter-menu.tsx:210-215），改選其他排序即離開手動順序。手動順序只決定**組內**的序列，組別順序不變（order.ts:143-225）。「收件匣樣式」是 `SessionFilterStore` 的 `cardRows`（預設關，與桌面版 store/layout.ts:346 相同）：開著時列變成卡片（上方多一行工作區名稱），而「預覽」欄位只在卡片式列才出現（filter-menu.tsx:221-232）——面板與列都照這條規則。型別檢查 0 errors／22 warnings。**修掉的花費解碼**：閘道器寫 `actual_cost_usd`，模型寫 `actualCostUSD`，只做 camel case 會變成 `actualCostUsd` 而永遠對不上（解碼器已改成逐段判斷 `Id`／`Usd` 這兩個縮寫，見第十六處 Core 例外）。**已知差異**：桌面版用自由拖曳挑出手動順序，手機版用清單本身的編輯模式搬移；桌面版的「已釘選」區在搜尋時隱藏，手機版相同；置頂區不分頁。
 
 **篩選與顯示面板（2026-12-12，E1／E3／E4／E5）**：桌面版的側邊欄有一個篩選選單（apps/desktop/src/app/chat/sidebar/filter-menu.tsx:256-452），iPhone 版原本只有兩條範圍 chip與固定的列欄位。iOS：新檔 `Features/Sessions/SessionFilterStore.swift`（篩選與檢視偏好，@Observable＋UserDefaults，對話清單與聊天抽屜共用）、`Features/Sessions/SessionFilterPanel.swift`（面板本體）、`Features/Sessions/SessionPullRequestBuckets.swift`（PR 分桶與閘道器呼叫）；`SessionsListView.swift` 的工具列多一顆「篩選與顯示」按鈕（篩選生效時變實心），`SessionSupport.swift` 的 `SessionRowView` 依勾選決定列上顯示的欄位。**列欄位（E3）**：六種（預覽／已更新／詞元數／花費／PR／設定檔），預設是預覽與已更新（桌面版的 `SIDEBAR_DEFAULT_ROW_META`）；花費只在真的有對話花過錢時才出現在選單裡，PR 只在閘道器讀得到 pull request 時才出現（桌面版 `rowMetaOptions`／`prAvailable` 的同一組條件）。**狀態桶（E4）**：四種（運作中／未讀／草稿／閒置，用桌面版繁中語系的用字），草稿沿用桌面版的真義——開著但還沒送出任何一輪（store/session-states.ts 的 `$draftSessionIds`）。**PR 篩選（E5）**：五種（開啟／草稿／已合併／已關閉／無 PR），分桶規則照桌面版 `pullRequestBucket`（merged→merged、closed→closed、其餘看 draft）；資料走閘道器 `/api/git/review/pr-list`（body 帶 path／branches／numbers，回應 `{"ghReady":…, "prs":[…]}`，欄位是 camelCase，共用解碼器的自訂策略原樣通過）。**其他**：專案與設定檔各是一組勾選框；「顯示所有工作階段」關掉時，依專案分組只預覽每個專案最近三場對話（桌面版 `projectTreePreviewLimit`）；「已封存」開關與範圍 chip 是同一個檢視的兩個入口；篩選把每一場對話都藏起來時，空狀態直接說明並提供重設；重設會連排序與分組一起還原（桌面版 `resetSidebarView`）。型別檢查 0 errors／22 warnings，四支探針回歸全過。**已知差異**：桌面版的「需要輸入」狀態（有一輪在等你回答）在手機端沒有可讀的依據（閘道器的對話列不帶該欄位），所以沒有這一欄；專案分組仍是專案層級，資料夾與工作樹子節點還沒接上（C4 待補）。
+
+**YOLO 與自動封存（2026-12-12，G1 全域／G6）**：桌面版的全域 YOLO 是狀態列上的閃電按鈕（Shift+點擊），底層寫的是閘道器共用設定裡的 `approvals.mode`（`lib/yolo-session.ts:41-56`、`gateway/session_tui_config.py:369-383`——二值：開＝`off`、關＝`manual`，不還原原本的模式），手機版把它放在安全性頁的「YOLO：自動核准」開關，走 `PUT /api/config`（閘道器深合併，並在 `approvals.mode` 變動時廣播 session info，`hermes_cli/web_routers/config_env.py:196-203`）；閘道器的設定記錄沒有 `approvals.mode` 時顯示 `EmptyStateView`（不會壞掉），載入用 `ProgressView`、失敗用 `InlineBanner`。**未補**：單場對話的 YOLO（`config.set` 的 `key: yolo`＋`session_id`，`lib/yolo-session.ts:16-33`、`gateway/session_busy_controls.py:137-166`）要靠聊天畫面的閃電按鈕，手機端還沒有。自動封存（`sessions.auto_archive`＋`sessions.auto_archive_days`，桌面版 `app/settings/auto-archive.ts:22,47,72`、閘道器預設 `hermes_cli/config_defaults.py:2226-2230`）在工作階段頁有「自動封存」分區：開關＋週期選擇器，週期是桌面版的 1／3／7／14／30／90 天、預設 3 天，兩個鍵分兩次 sparse patch 寫入（閘道器深合併，結果等同桌面版的一次 patch）。**與桌面版的差異**：桌面版另有「已封存的對話」清單頁，手機端只有設定端。
+
+**選項漂移（2026-12-12）**：桌面版的 `ENUM_OPTIONS`（`app/settings/constants.ts:233-256`）優先於後端 schema 的選項（`app/settings/config-field.tsx:146` 的 `enumOptions ?? schema.options`），手機端有兩處沒跟到：「對話模式」該是 `chained`／`gpt-live`（原本列的是後端從來沒有的舊模式），「情境引擎」該含 `compressor`（內建的壓縮摘要器，也是 `hermes_cli/config_defaults.py:1248` 的實際預設；後端 schema 只給 `default`／`custom`，`hermes_cli/web_server_config.py:146`）。兩處都改成桌面版的清單，並在選擇器上明確傳 `options:`。

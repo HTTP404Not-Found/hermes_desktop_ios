@@ -11,11 +11,22 @@ struct SessionsSettingsView: View {
     @Environment(AppSettings.self) private var settings
 
     @State private var client = HermesClient()
+    @State private var config = SettingsStore()
     @State private var draft = ""
     @State private var isChecking = false
     @State private var error: String?
     @State private var notice: String?
     @State private var isBrowsing = false
+    @State private var archiveError: String?
+    @State private var archiveNotice: String?
+
+    /// The idle days the desktop falls back to when the gateway holds no
+    /// usable value (apps/desktop/src/app/settings/auto-archive.ts:7).
+    private static let defaultAutoArchiveDays = 3
+
+    /// The periods the desktop's select offers
+    /// (apps/desktop/src/app/settings/auto-archive.ts:10).
+    private static let autoArchivePeriods = [1, 3, 7, 14, 30, 90]
 
     private var server: String? { settings.normalizedServerURL?.absoluteString }
 
@@ -86,6 +97,20 @@ struct SessionsSettingsView: View {
                 Text("這是閘道器主機上的絕對路徑，不是手機上的資料夾。桌面版把預設專案資料夾記在主機的設定裡，新建對話時一併帶過去；手機端同樣在建立工作階段時送出這個目錄，閘道器會拒絕不存在或不是絕對路徑的目錄。")
             }
 
+            archiveSection
+
+            if let archiveError {
+                Section {
+                    InlineBanner(kind: .error, title: "無法更新自動封存設定", message: archiveError)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            if let archiveNotice {
+                Section {
+                    InlineBanner(kind: .success, title: "已更新", message: archiveNotice)
+                        .listRowSeparator(.hidden)
+                }
+            }
             if let error {
                 Section {
                     InlineBanner(kind: .error, title: "這個目錄不能用", message: error)
@@ -102,14 +127,105 @@ struct SessionsSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("工作階段")
         .task {
+            await config.configure(with: settings)
+            // The shared config belongs to the profile the phone is on, the
+            // same way the desktop writes it into the active profile's scope.
+            await config.setProfile(store.activeProfileName)
+            await config.load()
             draft = remembered
         }
+        .refreshable { await config.load() }
         .sheet(isPresented: $isBrowsing) {
             WorkspaceFolderPickerView(initialPath: browserRoot) { path in
                 draft = path
                 save()
             }
         }
+    }
+
+    // MARK: - Auto archive
+
+    /// The desktop's auto-archive setting — the opt-in sweep that soft-hides
+    /// conversations nobody has touched (apps/desktop/src/app/settings/auto-archive.ts:22-25).
+    /// The policy itself lives in the backend (`sessions.auto_archive` in
+    /// config.yaml plus `session_retention.run_auto_archive`), so the phone
+    /// only writes the two config keys and the gateway does the sweep.
+    private var archiveSection: some View {
+        Section {
+            if config.isLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("讀取設定中…")
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textTertiary)
+                }
+            } else {
+                Toggle(isOn: Binding(
+                    get: { isAutoArchiveOn },
+                    set: { newValue in Task { await saveAutoArchive(enabled: newValue, days: autoArchiveDays) } }
+                )) {
+                    Text("自動封存閒置對話")
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textPrimary)
+                }
+
+                if isAutoArchiveOn {
+                    Picker("封存時間", selection: Binding(
+                        get: { autoArchiveDays },
+                        set: { newValue in Task { await saveAutoArchive(enabled: true, days: newValue) } }
+                    )) {
+                        ForEach(archivePeriods, id: \.self) { days in
+                            Text("\(days) 天後").tag(days)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+        } header: {
+            SettingsSectionLabel(title: "自動封存")
+        } footer: {
+            Text("自動封存你一段時間未使用的對話。已釘選的對話永遠不會被封存，也不會刪除任何內容——封存的對話留在閘道器裡，桌面版與網頁版的封存區看得到它們。閘道器每小時檢查一次，超過上面設定的天數沒有活動的對話就會被收進封存區。")
+        }
+    }
+
+    /// The idle days before the sweep hides a session — the desktop's rule: a
+    /// finite value above zero, rounded, otherwise the default of 3
+    /// (apps/desktop/src/app/settings/auto-archive.ts:47-50).
+    private var autoArchiveDays: Int {
+        guard let raw = config.number(at: "sessions.auto_archive_days"),
+              raw.isFinite,
+              raw > 0
+        else { return Self.defaultAutoArchiveDays }
+        return Int(raw.rounded())
+    }
+
+    private var isAutoArchiveOn: Bool {
+        config.bool(at: "sessions.auto_archive") ?? false
+    }
+
+    /// The periods the desktop's select offers, plus the value the gateway
+    /// already holds when it is not one of them
+    /// (apps/desktop/src/app/settings/auto-archive.ts:10 and the redesign's
+    /// AutoArchivePeriodRow, app/settings/sessions-settings.tsx:337).
+    private var archivePeriods: [Int] {
+        Array(Set(Self.autoArchivePeriods + [autoArchiveDays])).sorted()
+    }
+
+    private func saveAutoArchive(enabled: Bool, days: Int) async {
+        archiveError = nil
+        archiveNotice = nil
+        // The desktop writes both keys of the section in one sparse patch
+        // (apps/desktop/src/app/settings/auto-archive.ts:66-85); the gateway
+        // deep-merges what it is given, so two leaf writes land the same way.
+        guard await config.set("sessions.auto_archive_days", to: .number(Double(days))) else {
+            archiveError = config.errorMessage ?? "閘道器沒有接受這個設定。"
+            return
+        }
+        guard await config.set("sessions.auto_archive", to: .bool(enabled)) else {
+            archiveError = config.errorMessage ?? "閘道器沒有接受這個設定。"
+            return
+        }
+        archiveNotice = enabled ? "閘道器會在對話閒置 \(days) 天後自動封存。" : "已關閉自動封存。"
     }
 
     /// The gateway has to accept the path: it refuses a directory that does

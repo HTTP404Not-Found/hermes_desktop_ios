@@ -13,6 +13,15 @@ struct MemorySettingsView: View {
     @State private var selectedProvider: String?
     @State private var pendingReset: String?
 
+    /// The context engines the desktop offers — its schema-side override for a
+    /// gateway whose own schema declares only "default" and "custom"
+    /// (apps/desktop/src/app/settings/constants.ts:238). "compressor" is the
+    /// built-in lossy summarizer and the shipped default
+    /// (hermes_cli/config_defaults.py:1248), so the phone lists it too; the
+    /// desktop's picker prefers that list over the schema's own options
+    /// (apps/desktop/src/app/settings/config-field.tsx:146).
+    private static let contextEngines = ["compressor", "default", "custom"]
+
     var body: some View {
         List {
             providerSection
@@ -264,7 +273,9 @@ struct MemorySettingsView: View {
                 store: config,
                 path: "context.engine",
                 title: "情境引擎",
-                emptyOption: "（沿用後端預設）"
+                subtitle: "壓縮器、預設或自訂引擎",
+                emptyOption: "（沿用後端預設）",
+                options: Self.contextEngines
             )
             SettingsConfigField(
                 store: config,
