@@ -73,6 +73,14 @@
    `cwd`＋`cwd_explicit` 帶上，D6 的 `Core/Storage/SessionWorkspace` 機制）。socket 的事件
    映射是 Core 內的封閉 switch 且不得修改，所以派送點只能落在 store；工作目錄機制同樣
    沒有 extension 點。
+   **例外（2026-12-12，第十四處）**：E9／E11 觸及 `Core/State/HermesStore.swift`
+   （`setActiveProfile(_:)`、`rememberedSessionID`／`rememberCurrentSession()`／
+   `restoreLastSessionIfEnabled()`、連線換主機時重設）與 `Core/Networking/HermesClient.swift`、
+   新檔 `Core/Auth/HermesProfile.swift`：設定檔是全域開關，但 Features 底下 30 多個畫面
+   各自建立 `HermesClient`，只改 store 自己那一個會讓其餘畫面繼續讀舊的設定檔。照認證權杖
+   的做法（`HermesCredential`），profile 改成共用槽位：`HermesClient.setProfile` 同時寫進
+   共用槽位、`perform` 每次請求先讀共用槽位。這兩處都是 Core 內的封閉狀態，沒有 extension
+   點。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

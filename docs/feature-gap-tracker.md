@@ -40,9 +40,7 @@
 | E6 | 手動排序／置頂區拖曳 | filter-menu.tsx:135, sidebar/index.tsx:1676 | 無 | 未補 |
 | E7 | 置頂區獨立結構 | sidebar/index.tsx:1660-1679 | 只是篩選 chip | 未補 |
 | E8 | 新會話可指定模型／工作目錄 | nav-items.tsx:19-24, simplified-new-session.tsx:165 | 無 | 未補 |
-| E9 | 繼續上次會話（resume last session） | settings/appearance-settings.tsx:143-146 | 無 | 未補 |
 | E10 | 匯出會話在列表長按 | session-actions-menu.tsx:660-664 | 只在資訊頁 | 未補 |
-| E11 | 切換目前設定檔 | sidebar/profile-switcher.tsx | 只有清單範圍 | 未補 |
 
 ## F slash 指令未移植項（2026-12-11 全數已補）
 
@@ -54,7 +52,7 @@
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
-通知與音效設定、工作樹。
+通知與音效設定、工作樹、繼續上次對話與切換設定檔。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -393,3 +391,31 @@ modified／untracked／dirty／contains 等字眼，會升級成「強制移除�
 桌面版的「開啟已簽出的分支」與「追蹤遠端」未移植（前者要在既有工作樹裡開對話，屬 Core
 掛鉤；後者要 `gh` 與遠端憑證）；桌面版移除時還能「只從側邊欄隱藏軌道」，手機沒有側邊欄
 軌道可藏，只做 git 移除。型別檢查 0 errors／22 warnings。
+
+**繼續上次對話與切換設定檔（2026-12-12，E9／E11）**：桌面版的外觀頁有「繼續上次對話」開關
+（apps/desktop/src/app/settings/appearance-settings.tsx:107-146，寫閘道器共用設定
+`display.resume_last_session`，閘道器預設 True，hermes_cli/config_defaults.py:833），側邊欄
+有設定檔切換器（apps/desktop/src/app/chat/sidebar/profile-switcher.tsx）。iOS：新檔
+`Features/Settings/ResumeLastSessionSettings.swift`（開關走 SettingsStore 讀寫閘道器共用
+設定，不是裝置本機偏好）＋ `Features/Settings/ActiveProfileSettings.swift`（列出
+`/api/profiles`、標示使用中、切換後重載）＋ `Core/State/HermesStore.swift` 的
+`rememberedSessionID`／`rememberCurrentSession()`／`restoreLastSessionIfEnabled()`／
+`setActiveProfile(_:)`。記住的對話代號存 UserDefaults 並按連線分開（照 SessionWorkspace 的
+per-server scope），冷啟動在 `loadAll()` 尾端還原一次；閘道器上已經不存在的對話安靜略過
+（不 raised 失敗牆）。
+
+**切換設定檔的前提修正（第十四處 Core 例外）**：手機上每個畫面都自己建 `HermesClient`
+（Features 底下 30 多個），原本 `setActiveProfile` 只改到 store 自己那一個，切換後設定、
+檔案、例程、工作樹那些畫面仍會讀舊的設定檔。照認證權杖的做法（Core/Auth/HermesAuth.swift
+的 `HermesCredential`），profile 改成**共用槽位**：新檔 `Core/Auth/HermesProfile.swift`
+（`HermesProfile.shared`），`HermesClient.setProfile` 同時寫進共用槽位、`perform` 每次請求
+先讀共用槽位再讀自己的值（`credential()` 同一個寫法），換伺服器時清掉（設定檔跟著伺服器
+走）。型別檢查（暫存副本，Features/Sessions 還原成 HEAD）0 errors／22 warnings。
+
+**已知差異**：切換器放在設定頁（桌面版在側邊欄）；桌面版會把閘道器整個換到目標設定檔的後端
+（spawn／prewarm／色塊／改名刪除／匯入匯出／每設定檔的工作狀態點），手機版只是讓請求帶上
+`?profile=` 並重載清單，周邊功能皆未移植；記住的對話桌面版按設定檔記、手機版按連線記，
+所以換了設定檔之後冷啟動還原會安靜略過；**閘道器的 websocket 連線沒有設定檔概念**
+（`HermesGatewaySocket` 全文沒有 profile），所以切換後進行中的即時連線不會跟著換設定檔
+（手機端在切換時把目前對話收掉，那場對話屬於舊的設定檔），舊連線上尚未回來的核准／澄清
+提示仍可能抵達。

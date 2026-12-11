@@ -178,6 +178,8 @@ final class HermesStore {
     @ObservationIgnored private var activeBaseURL: URL?
     /// The deployment token the connection was made with, if any.
     @ObservationIgnored private var deploymentToken = ""
+    /// The server the cold-start restore already ran for.
+    @ObservationIgnored private var restoredForServer: String?
     @ObservationIgnored private var isRecoveringSession = false
     @ObservationIgnored private var lastRecoveryAttempt: Date?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -365,6 +367,12 @@ final class HermesStore {
                 )
             }
         }
+        // Another server has its own profiles, so the one this phone had
+        // selected belongs to the server that is no longer connected.
+        if activeBaseURL != settings.normalizedServerURL {
+            activeProfileName = nil
+            await HermesProfile.shared.set(nil)
+        }
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
         await socket.configure(baseURL: settings.normalizedServerURL, token: settings.apiKey)
         activeBaseURL = settings.normalizedServerURL
@@ -501,6 +509,115 @@ final class HermesStore {
         async let cfg: Void = loadConfig()
         async let pr: Void = loadProjects()
         _ = await (s, c, m, p, r, g, cfg, pr)
+        // A cold start reopens the conversation that was on screen last time.
+        await restoreLastSessionIfEnabled()
+    }
+
+    // MARK: - Active profile
+
+    /// The profile the phone is pointed at.
+    ///
+    /// The desktop swaps the live gateway onto the target profile's backend
+    /// (apps/desktop/src/store/profile.ts, `selectProfile`); the phone talks
+    /// to one gateway, so the profile rides on every request as `?profile=`
+    /// (HermesClient.perform). The gateway's `POST /api/profiles/active` is
+    /// not the way here: it only moves the sticky active profile and never
+    /// retargets a running dashboard.
+    private(set) var activeProfileName: String?
+
+    /// Point the phone at another profile and reload what that change touches.
+    func setActiveProfile(_ name: String?) async {
+        await client.setProfile(name)
+        activeProfileName = name
+        // The open conversation belongs to the profile it was opened in, and
+        // the gateway only knows a session id inside its own profile.
+        if isStreaming { cancelStreaming() }
+        startNewSession()
+        await loadSessions()
+        await loadCapabilities()
+        await loadModelInfo()
+        await loadConfig()
+        await loadRoutines()
+        await loadMessaging()
+    }
+
+    // MARK: - Last conversation
+
+    /// The conversation that was open when the app was last used.
+    ///
+    /// The desktop keeps it per profile in its own store
+    /// (apps/desktop/src/store/session.ts, `setRememberedSessionId`); the
+    /// phone has no such store, so the id lives in user defaults — scoped by
+    /// the server, because two servers are two machines with different
+    /// conversations.
+    var rememberedSessionID: String? {
+        let id = UserDefaults.standard
+            .string(forKey: Self.rememberedSessionKey(for: activeBaseURL?.absoluteString))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// Remember the conversation that is open now.
+    func rememberCurrentSession() {
+        let defaults = UserDefaults.standard
+        let key = Self.rememberedSessionKey(for: activeBaseURL?.absoluteString)
+        guard let id = currentSessionID, !id.isEmpty else {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        defaults.set(id, forKey: key)
+    }
+
+    /// Drop the remembered conversation: the gateway no longer has it, so a
+    /// cold start must not try to reopen it again.
+    private func forgetRememberedSession() {
+        UserDefaults.standard.removeObject(
+            forKey: Self.rememberedSessionKey(for: activeBaseURL?.absoluteString)
+        )
+    }
+
+    /// Where the remembered conversation lives. Scoped by the server the way
+    /// SessionWorkspace scopes the working directory.
+    private static func rememberedSessionKey(for server: String?) -> String {
+        let name = (server ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "hermes.session.lastSession" : "hermes.session.lastSession.(\(name))"
+    }
+
+    /// Reopen the conversation that was on screen when the app was last used.
+    ///
+    /// The desktop resolves the remembered id on a cold start and drops it
+    /// when the gateway no longer has the conversation
+    /// (apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts,
+    /// `restoreRememberedSession`); the phone does the same — a conversation
+    /// that is gone is forgotten quietly instead of raising the wall.
+    func restoreLastSessionIfEnabled() async {
+        let server = activeBaseURL?.absoluteString
+        // Once per server: a later reload must not drag the reader back to the
+        // conversation they left.
+        guard restoredForServer != server else { return }
+        restoredForServer = server
+        guard currentSessionID == nil else { return }
+        guard let remembered = rememberedSessionID else { return }
+        guard await isResumeLastSessionEnabled() else { return }
+        // The conversation may be gone on the gateway (deleted elsewhere).
+        guard let session = try? await client.session(id: remembered) else {
+            forgetRememberedSession()
+            return
+        }
+        await openSession(session)
+    }
+
+    /// Whether the gateway reopens the last conversation on a cold start
+    /// (`display.resume_last_session`).
+    ///
+    /// The key is not part of the shared `HermesConfig` model, so the raw
+    /// config record is read; a record without the key means on — the
+    /// gateway's own default.
+    private func isResumeLastSessionEnabled() async -> Bool {
+        guard let record = try? await client.configRecord() else { return false }
+        guard let display = record["display"]?.object else { return true }
+        return display["resume_last_session"]?.bool ?? true
     }
 
     // MARK: - Sessions
@@ -642,6 +759,7 @@ final class HermesStore {
                 hasOlderMessages = response.pagination?.hasMore == true
                 transcriptNextCursor = response.pagination?.nextCursor
                 resumeExhaustedSessionID = nil
+                rememberCurrentSession()
                 return
             } catch {
                 lastFailure = error
@@ -656,6 +774,9 @@ final class HermesStore {
         hasOlderMessages = false
         transcriptNextCursor = nil
         resumeExhaustedSessionID = session.id
+        // The conversation is stranded, so a cold start must not try to
+        // reopen it.
+        forgetRememberedSession()
     }
 
     /// How many times a cold resume is tried before the wall goes up.
@@ -687,6 +808,9 @@ final class HermesStore {
         hasOlderMessages = false
         isLoadingOlderMessages = false
         transcriptNextCursor = nil
+        // A fresh draft is what the phone comes back to, so the conversation
+        // that was open before is not the one to reopen.
+        forgetRememberedSession()
     }
 
     /// Start a fresh conversation in a given working directory.

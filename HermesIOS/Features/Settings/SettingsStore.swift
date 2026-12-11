@@ -24,10 +24,26 @@ final class SettingsStore {
     @ObservationIgnored private var baseURL: URL?
     @ObservationIgnored private var apiKey: String = ""
 
+    /// The profile the shared config is read from and written to.
+    ///
+    /// The desktop writes the shared config into the active profile's scope
+    /// (apps/desktop/src/app/settings/appearance-settings.tsx, the
+    /// `writeScope` of the config record); the phone follows the same rule,
+    /// so the switch on screen and the record the gateway keeps are the same
+    /// one.
+    private(set) var profileName: String?
+
     func configure(with settings: AppSettings) async {
         baseURL = settings.normalizedServerURL
         apiKey = settings.apiKey
         await client.configure(baseURL: settings.normalizedServerURL, apiKey: settings.apiKey)
+    }
+
+    /// Point the shared config at a profile. It rides on every request as
+    /// `?profile=`, so the record read and the record written are the same.
+    func setProfile(_ name: String?) async {
+        profileName = name
+        await client.setProfile(name)
     }
 
     // MARK: - Loading

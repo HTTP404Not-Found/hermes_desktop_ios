@@ -54,6 +54,11 @@ struct SettingsHomeView: View {
                 keywords: ["chat", "人格", "personality", "時區", "timezone", "推理", "reasoning", "附件"]
             ),
             SettingsEntry(
+                id: "resume", title: "上次對話", subtitle: "啟動時回到上一場對話",
+                systemImage: "arrow.uturn.backward.circle.fill", tint: Primitive.greenDeep,
+                keywords: ["resume", "繼續", "上次", "restore", "對話", "session", "啟動", "冷啟動"]
+            ),
+            SettingsEntry(
                 id: "model", title: "模型", subtitle: "主要模型、備援與輔助模型",
                 systemImage: "cube.fill", tint: Primitive.cyan,
                 keywords: ["model", "推理", "reasoning", "context", "備援", "fallback"]
@@ -72,6 +77,11 @@ struct SettingsHomeView: View {
                 id: "delegation", title: "委派", subtitle: "子代理的後端、模型與設定檔路由",
                 systemImage: "person.2.badge.gearshape.fill", tint: Primitive.blueInkDark,
                 keywords: ["delegation", "subagent", "子代理", "routing"]
+            ),
+            SettingsEntry(
+                id: "activeProfile", title: "目前設定檔", subtitle: "切換代理設定檔",
+                systemImage: "person.crop.circle.badge.checkmark", tint: Primitive.violet,
+                keywords: ["profile", "設定檔", "代理", "agent", "切換", "switch"]
             ),
             SettingsEntry(
                 id: "workspace", title: "工作區", subtitle: "工作目錄、儲存庫探索與執行環境",
@@ -229,6 +239,10 @@ struct SettingsHomeView: View {
             NavigationLink { AppearanceSettingsView() } label: { row(entry) }
         case "chat":
             NavigationLink { ChatSettingsView() } label: { row(entry) }
+        case "resume":
+            NavigationLink { ResumeLastSessionSettingsView() } label: { row(entry) }
+        case "activeProfile":
+            NavigationLink { ActiveProfileSettingsView() } label: { row(entry) }
         case "model":
             NavigationLink { ModelSettingsView() } label: { row(entry) }
         case "providers":

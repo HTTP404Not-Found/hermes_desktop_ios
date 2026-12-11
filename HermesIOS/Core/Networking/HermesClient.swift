@@ -128,8 +128,15 @@ actor HermesClient {
         self.bearerToken = token
     }
 
-    func setProfile(_ profile: String?) {
+    /// Point the requests at a profile.
+    ///
+    /// The profile is a global switch (the desktop's profile switcher moves
+    /// the whole sidebar), so it also goes into the shared slot every client
+    /// reads: a screen that built its own client would otherwise keep
+    /// reading the previous profile after the switch.
+    func setProfile(_ profile: String?) async {
         self.profile = profile
+        await HermesProfile.shared.set(profile)
     }
 
     var isConfigured: Bool { baseURL != nil }
@@ -217,7 +224,8 @@ actor HermesClient {
         ) else { throw HermesError.transport("無效的伺服器網址") }
 
         var items = query
-        if let profile, !profile.isEmpty, !items.contains(where: { $0.name == "profile" }) {
+        if let profile = await profileName(), !profile.isEmpty,
+           !items.contains(where: { $0.name == "profile" }) {
             items.append(URLQueryItem(name: "profile", value: profile))
         }
         components.queryItems = items.isEmpty ? nil : items
@@ -272,6 +280,16 @@ actor HermesClient {
         // fallback for a client that was pointed at a session directly.
         if let shared = await HermesCredential.shared.current() { return shared }
         return bearerToken
+    }
+
+    /// The profile this request is scoped to.
+    ///
+    /// The shared slot is what every screen reads, so a profile switched in
+    /// one place reaches all of them; this client's own value is the
+    /// fallback for a client that was pointed at a profile directly.
+    private func profileName() async -> String? {
+        if let shared = await HermesProfile.shared.current() { return shared }
+        return profile
     }
 
     private func applyAuth(to request: inout URLRequest) async {
