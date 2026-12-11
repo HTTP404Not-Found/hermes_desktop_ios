@@ -281,6 +281,8 @@ sh scripts/finish-release.sh              # 建置 → UI 測試 → 打包 → 
 
 附件 `HermesIOS-unsigned.ipa` **未經簽章**，iOS 不會直接安裝。用下列任一方式：
 
+> 1.0.4 的附件是用 `swiftc` 直接編譯出來的（這台機器的沙箱擋下 `xcodebuild`，寫不了 DerivedData），沿用前一版 IPA 的圖示、字型、Assets.car 與 Info.plist。**這顆 IPA 沒有經過實機安裝驗證**，若你要換成 Xcode 正式封存的版本，在一般環境跑 `sh scripts/build-ipa.sh`，再執行 `gh release upload v1.0.4 build/HermesIOS-unsigned.ipa --clobber` 覆蓋附件。
+
 1. **Xcode**：開啟專案，選你的 Team（免費 Apple ID 即可），接上 iPhone 後 Run。
 2. **重簽**：把 IPA 交給 Sideloadly 或 AltStore，用你自己的 Apple ID 重簽後安裝。
 3. **自己建置**：`sh scripts/build-ipa.sh`（有簽章身分時會直接產出可安裝的 IPA）。
@@ -291,6 +293,7 @@ sh scripts/finish-release.sh              # 建置 → UI 測試 → 打包 → 
 
 ## 驗證
 
+- **1.0.4 的建置**：沙箱擋下 `xcodebuild`（寫 DerivedData 的 `info.plist` 權限不足），改以 `swiftc` 直接編譯 arm64／iOS 17.0 的可執行檔，編譯零錯誤，再與既有資源組出未簽章 IPA。型別檢查 0 errors／22 warnings；`plutil -lint` 通過；IPA 內的檔案清單與前一版逐檔一致。**1.0.4 沒有跑 UI 測試，也沒有做實機安裝驗證**（前面的紀錄屬於先前各版）。
 - 建置：`scripts/build.sh`（Xcode 27.2，0 錯誤）
 - 端對端：`scripts/verify-ui.sh` 對 `scripts/mock-gateway.py` 跑 34 項 UI 測試，涵蓋每個分頁、串流回覆、工具輸出、核准與澄清（回答後回合真的繼續）、舊對話續聊、回到新對話、失敗回合顯示原因、代理 Section、對話詳情、檔案五段、設定各頁、被拒工作階段回到登入、讀取失敗可見、401 後保留工作階段
 - **真實後端**：`testLiveServerCapabilities` 對本機官方 `hermes dashboard`（v0.23.6）跑 22 個分頁畫面，斷言每一頁都不出現讀取失敗；對話詳情用 seed 進去的真實訊息驗證（訊息 id 為數字）。`testLiveServerTurn` 在同一個後端跑一輪真實對話：沙盒沒有模型憑證，所以閘道器回的是它自己的失敗說明——這仍然證明這一輪被接受並執行完畢
