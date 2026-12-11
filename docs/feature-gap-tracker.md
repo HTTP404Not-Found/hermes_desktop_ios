@@ -30,7 +30,6 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | D5 | 通知設定（Alerts／Sounds） | settings/other-subpages.tsx:23-26 | 無 | 未補 |
-| D6 | 設定 Sessions「預設工作目錄」 | settings/other-subpages.tsx:27-30 | 無 | 未補 |
 
 ## E 側邊欄（表現不同）
 
@@ -283,3 +282,16 @@ approvals.mode 沿用桌面版 ENUM_OPTIONS（manual／smart／off，schema 宣�
 為準）。文案取自桌面版繁體語系（批准模式／批准逾時／確認 MCP 重新載入／指令允許清單／
 遮蔽密鑰／允許私有 URL／檔案檢查點，以及批准模式、批准逾時、遮蔽密鑰、檔案檢查點四段
 說明）。型別檢查 0 errors／22 warnings。
+**設定 Sessions 預設工作目錄（2026-12-11，D6）**：桌面版 other-subpages.ts 的 sessions 子頁
+有「封存與保留」與「預設工作目錄」；後者由桌面版主機端設定記住
+（store/session.ts workspaceCwdKey、sessions-settings.tsx DefaultProjectDirSetting），建立新
+工作階段時用 session.create 的 cwd＋cwd_explicit 帶過去（session-create-request.ts；閘道器
+的 cwd 必須是存在的絕對路徑，gateway/session_policy.py:458-460）。iOS：新檔
+`Core/Storage/SessionWorkspace.swift`（按連線分開記住）＋
+`Features/Settings/SessionsSettingsView.swift`（路徑輸入、閘道器目錄瀏覽器、清除）＋設定首頁
+「代理」群入口；`HermesStore` 建立工作階段時帶上 cwd＋cwd_explicit，閘道器因該目錄拒絕時
+清掉記憶並不帶 cwd 重試一次（契約第九處例外）。儲存前以閘道器的 `/api/fs/list` 驗證目錄
+存在（閘道器回 ENOENT／ENOTDIR／EACCES）。假閘道器加上同一條檢查，
+`scripts/probe-session-cwd.py` 驗過：壞 cwd 被拒（4001 invalid_params）、好 cwd 與無 cwd 都
+成功。**已知呈現差異**：桌面版的主機資料夾選擇器在 iOS 改用閘道器自己的目錄瀏覽；「封存與
+保留」在 iOS 已有（對話清單可切到已封存範圍），不另設子頁。

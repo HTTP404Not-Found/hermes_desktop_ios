@@ -1036,7 +1036,36 @@ final class HermesStore {
             }
             modelPickStash = nil
         }
-        let created = try await socket.call("session.create", params: createParams)
+        // The desktop ships the workspace it resolved for a fresh chat
+        // (session-create-request.ts): a directory the user picked rides the
+        // create as `cwd`, marked explicit so it outranks the profile own
+        // terminal.cwd. An empty memory sends nothing and the gateway keeps
+        // its own default.
+        let workspace = SessionWorkspace.remembered(server: activeBaseURL?.absoluteString)
+        if !workspace.isEmpty {
+            createParams["cwd"] = .string(workspace)
+            createParams["cwd_explicit"] = .bool(true)
+        }
+        let created: HermesValue
+        do {
+            created = try await socket.call("session.create", params: createParams)
+        } catch let failure {
+            // A folder that was deleted or renamed makes the gateway refuse the
+            // create (the cwd has to be an absolute path to a directory that
+            // exists). The desktop sanitizes its cwd before it uses one; the
+            // phone tries again without it, and blames the folder only when
+            // that second attempt is the one that works.
+            guard !workspace.isEmpty, Self.isServerRefusal(failure) else { throw failure }
+            createParams.removeValue(forKey: "cwd")
+            createParams.removeValue(forKey: "cwd_explicit")
+            do {
+                created = try await socket.call("session.create", params: createParams)
+            } catch {
+                throw failure
+            }
+            SessionWorkspace.remember("", server: activeBaseURL?.absoluteString)
+            lastError = "預設工作目錄 \(workspace) 已經不存在，已改用閘道器自己的預設工作目錄。"
+        }
         guard let fields = created.object,
               let runtime = fields["session_id"]?.string, !runtime.isEmpty,
               let stored = fields["stored_session_id"]?.string, !stored.isEmpty
@@ -1556,6 +1585,13 @@ final class HermesStore {
             return hermesError.errorDescription ?? "未知錯誤"
         }
         return error.localizedDescription
+    }
+
+    /// The gateway refused the request itself — a transport failure is not the
+    /// gateway's answer and says nothing about the working directory.
+    static func isServerRefusal(_ error: Error) -> Bool {
+        guard let hermes = error as? HermesError, case .server = hermes else { return false }
+        return true
     }
 }
 

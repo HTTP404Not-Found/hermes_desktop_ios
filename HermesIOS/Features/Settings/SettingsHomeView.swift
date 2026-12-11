@@ -88,6 +88,11 @@ struct SettingsHomeView: View {
                 systemImage: "lock.shield.fill", tint: Primitive.orangeDeep,
                 keywords: ["safety", "安全性", "核准", "approval", "允許清單", "allowlist", "隱私", "privacy", "密鑰", "檢查點", "checkpoint"]
             ),
+            SettingsEntry(
+                id: "sessions", title: "工作階段", subtitle: "新對話的預設工作目錄",
+                systemImage: "folder.badge.gearshape.fill", tint: Primitive.mintDeep,
+                keywords: ["sessions", "工作階段", "預設工作目錄", "cwd", "workspace", "資料夾", "folder"]
+            ),
         ]),
         Group(id: "system", title: "系統", entries: [
             SettingsEntry(
@@ -235,6 +240,8 @@ struct SettingsHomeView: View {
             NavigationLink { BrowserSettingsView() } label: { row(entry) }
         case "safety":
             NavigationLink { SafetySettingsView() } label: { row(entry) }
+        case "sessions":
+            NavigationLink { SessionsSettingsView() } label: { row(entry) }
         case "plugins":
             NavigationLink { PluginsSettingsView() } label: { row(entry) }
         case "billing":

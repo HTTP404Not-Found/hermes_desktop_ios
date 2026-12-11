@@ -38,6 +38,13 @@
    加入 `showTimelineRail`（桌面版 `hideThreadTimeline` 的 show 形式，預設開＝桌面版預設
    false；外觀頁持有，gate 時間軸軌的顯示與轉錄右內距——桌面版 store/thread-timeline.ts
    與外觀設定「隱藏對話時間軸列」是同一個偏好）。偏好要隨其他設定持久化，沒有 extension 點。
+   **例外（2026-12-11，第九處）**：D6 觸及 `Core/State/HermesStore.swift` 與新增的
+   `Core/Storage/SessionWorkspace.swift`：建立工作階段時帶上使用者設定的預設工作目錄
+   （`session.create` 的 `cwd`＋`cwd_explicit`，桌面版 session-create-request.ts 的同一組
+   欄位），並在閘道器因該目錄拒絕時清掉記憶、不帶 cwd 重試一次——閘道器的 cwd 必須是存在的
+   絕對路徑（gateway/session_policy.py），資料夾被刪掉時新對話會全部開不起來。桌面版把這個
+   目錄記在主機端（Electron bridge），手機沒有主機檔案系統，改記在本機並按連線分開。
+   `session.create` 的參數在 `HermesStore.attach` 裡組出來，沒有 extension 點。
    兩處都是**修正既有功能在現行閘道器上不能用**，不是新增能力：閘道器對缺 `request_id` ＋
    `expected_revision` 的 session 寫入一律回 409（`mutation_identity_required`，
    `hermes_cli/web_server_sessions.py`），不改的話改名、釘選、封存、標為已讀與刪除全部失敗；

@@ -3352,6 +3352,16 @@ class SocketSession:
         elif method == "complete.slash":
             self.result(request_id, {"items": slash_items(params.get("text") or ""), "replace_from": 1})
         elif method == "session.create":
+            # The gateway refuses a cwd that is not an absolute path to a
+            # directory that exists (gateway/session_policy.py). The phone has
+            # to survive a folder that was deleted, so the mock answers the
+            # same way: the create is refused, and the client retries without
+            # the cwd.
+            cwd = params.get("cwd")
+            if isinstance(cwd, str) and cwd:
+                if not cwd.startswith("/") or not os.path.isdir(cwd):
+                    self.error(request_id, 4001, "invalid_params")
+                    return
             # The row is created lazily, on the first prompt — a draft would
             # otherwise leave an empty session behind.
             runtime, stored = mint_session()
