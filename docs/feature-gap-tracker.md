@@ -50,6 +50,7 @@
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 無 | 未補 |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
 | G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |
+| G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 忙碌時送鍵變成停止鍵、鍵盤送出被忽略；只有 `/queue` 指令會排入 | 未補 |
 
 重新稽核（2026-12-12）用**現在的 iOS 原始碼**對照桌面版（舊 tracker 是 2026-12-10 的盤點，已過時）：除上表八項，另有九項是 tracker 未記錄但 iOS 端已有（用量頁、委派模型路由、星圖、收件匣、命令中心、素材庫、對話產出物索引、會話匯入、代理 todo 面板），十項狀態過時。**G8 受契約 §0 規則 1 限制**（禁止第三方相依）：SwiftUI 沒有原生 LaTeX，要嘛自製解析器、要嘛內嵌 JS 引擎。
 
@@ -316,7 +317,7 @@ submit_queued 讀同一個鍵），手機只保留鏡像 `queuedPrompts`（供�
 截斷（桌面版 PREVIEW_CHARS）。假閘道器加上同一條線路（`session.steer` 缺整數 generation 回
 4001、`prompt.submit` 的 `queued:true` 回 status＋admission_id 且不建使用者列、`slash.exec`
 回 output）；`scripts/probe-slash-queue.py` 四項全過（queued admission 帶 admission id、
-steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
+steer 帶 generation、steer 缺 generation 被拒、usage 報告）。**已知差異（2026-12-12 已補上佇列面板；閘道器的三個動作仍未補）**：桌面版的排隊訊息有可編輯的佇列介面（composer-queue、queueEdit 文案），手機版已接上唯讀鏡像——輸入框上方多一條「已排隊 · 本輪結束後傳送 · N 個排隊中」的橫條，點開是佇列面板（每一列照桌面版呈現：對話泡泡圖示、內容預覽、可展開／收起），也可把某列文字帶回輸入框改寫（面板會提醒閘道器裡排隊的那一份仍會在回合結束後送出，避免送出兩次）；但閘道器那三個動作（刪除／立即送出／就地改寫）還沒接上（閘道器的 `prompt.cancel`／`prompt.replace_queued`／`prompt.resume_queue` 都在，等對話層留住每列的識別碼）；**這一版面板看得到的是用 `/queue` 指令排進去的訊息**——回合進行中時 iPhone 版的送鍵會變成停止鍵，鍵盤上的送出也會被忽略（訊息留在輸入框、沒有提示），桌面版則是把訊息排進閘道器的 FIFO、等這一輪結束再依序送出（`busy-submit-state.ts` 的 busyAction），這個缺口接下來要補；桌面版 steer 接受後會把目前的即時回覆封層（sealLiveStream），手機版沒有對應動作；佇列計數
 是近似鏡像（閘道器的 Stop 扣住佇列或 drain 提前取走時，計數會漂移）。型別檢查 0 errors／22
 warnings。
 
