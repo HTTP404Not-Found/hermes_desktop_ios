@@ -19,11 +19,10 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| C4 | 專案／工作區分組瀏覽 | sidebar/projects/workspace-group.tsx:88-249 | 無 | 未補 |
 | C5 | 拖曳移動會話到分組 | app/chat/session-drag.ts:129,391 | 無 | 未補 |
 | C6 | 切換分支／新增／移除 worktree | workspace-group.tsx:59-77, workspace-header.tsx:142-250 | 只讀清單 | 未補 |
 
-調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4–C6 仍待移植；C5（拖曳移動）要等 C4 的專案分組有畫面後才有意義，移動本身的寫入已由 C3 備妥。
+調研（2026-12-11）：C4–C6 依賴桌面版 sidebar/projects 的專案樹與工作區模型（23 個檔案：project-menu、worktree-dialog、workspace-group／header、gateway-project-rows／tree 等）與閘道器的專案契約——PATCH `/api/sessions/{id}` 已收 `project_membership`（web_models.py 的 ProjectMembershipEdit）、session 欄位有 `project_id`、session.create 收 `project_id`；屬多回合批次。C3 已補齊（見已補），C4 已補齊（見已補，以專案層級分組近似，資料夾與 worktree 子節點待 C6）；C5（拖曳移動）要等專案分組有實機驗證後才有意義，移動本身的寫入已由 C3 備妥；C6（worktree）仍待移植。
 
 ## D 設定分頁（阻斷級）
 
@@ -36,7 +35,6 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | E1 | 篩選／檢視選單整體 | filter-menu.tsx:256-452 | 兩條 chip 條 | 未補 |
-| E2 | 分組模式（日期／設定檔／專案／狀態） | filter-menu.tsx:120-125 | 只有日期 | 未補 |
 | E3 | 列顯示欄位可勾選 | filter-menu.tsx:138-145 | 固定 | 未補 |
 | E4 | 狀態篩選桶（needs-input／working／unread／draft／idle） | filter-menu.tsx:155-161 | 缺 3 桶 | 未補 |
 | E5 | PR 篩選 | filter-menu.tsx:147-153,357-369 | 只有標記 | 未補 |
@@ -56,7 +54,7 @@
 
 七項缺陷、子代理、歷史分組與收合、Markdown 表格、背景程序卡、捲動釘選、24 小時以上日期分組、
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
-訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點。
+訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。
@@ -345,3 +343,17 @@ SessionsListView 分頁未加展開刷新（拉抬更新與 finishTurn 刷新已
 projects.tree（含 repo 與 lane 結構），手機版讀 projects.list（專案與其資料夾）——對話列自帶
 `projectID`，分組用不到 lane；桌面版的拖曳（C5）等專案分組的畫面存在才有意義。型別檢查
 0 errors／22 warnings。
+
+**專案分組與分組模式（2026-12-11，C4／E2，近似）**：桌面版的側邊欄篩選選單可以決定對話怎麼
+分組（filter-menu.tsx 的分組模式：date／profile／project／status），iPhone 版只有依日期。iOS：新檔
+`Features/Sessions/SessionGroupModes.swift`（`SessionGroupingMode` 四種模式＋`SessionGroupingStore`
+（UserDefaults `list-grouping`，對話清單與聊天抽屜共用））＋ `SessionGrouping` 的專案／設定檔／
+狀態三種分組；`SessionSupport.swift` 的 `SessionGroup` 由帶 `bucket` 改成 `key`／`title`／`isHead`／
+`items`（四種分組共用同一種組別，日期的日曆順序另記在分組函式裡）。工具列選單多了「分組」子選單
+（對話清單與聊天抽屜都接上；桌面版本來就是同一個側邊欄）。專案分組依對話自己的 `projectID` 分欄
+（閘道器把離開專案的對話記成空字串，手機視為沒有專案），沒有專案的對話另成一欄「未分組」；**不在
+專案清單裡的專案也各自成欄**（清單還沒載回來、專案已封存或已刪除時，對話不會從清單消失）。設定檔
+分組依對話的 profile，空的歸「預設」。型別檢查 0 errors／22 warnings。**已知差異**：桌面版的專案樹
+含資料夾與 worktree 子節點（隨 C6 移植），手機版目前是專案層級的分欄；狀態分組方面，桌面版的五個
+分組是 needs-input／working／unread／draft／idle，手機端有其中四個（working／unread／draft／idle）
+並多了一個自己才有的 failed，needs-input 在手機端沒有可讀的狀態，所以沒有這一欄。

@@ -430,6 +430,11 @@ actualCostUSD, startedAt, lastActive, source, profile`，以及 `displayTitle` /
 
 **各區自己的狀態**用 `@Observable` 類別放在自己的資料夾（例如 `SessionsStore`），
 不要把新狀態加進 `HermesStore`（那是共用檔案）。
+
+**目前由協調者代管的資料夾（2026-12-11）**：agent A 未啟動，`HermesIOS/Features/Chat/`
+目前由協調者維護——C4／E2 的分組接線改了 `Features/Chat/ChatHistoryDrawer.swift`
+（它與 `Features/Sessions/SessionsListView.swift` 是桌面版同一個側邊欄的兩個面）。
+其餘 `Features/Chat/` 的檔案仍只有上表列出的協調者專用檔。
 需要新的 API 端點時，在自己的資料夾寫 `extension HermesClient { ... }`。
 需要新的共用元件時，先在自己的資料夾寫，不要動 `DesignSystem/`。
 

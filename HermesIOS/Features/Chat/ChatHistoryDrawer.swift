@@ -14,6 +14,8 @@ struct ChatHistoryDrawer: View {
     @State private var searchResults: [SessionSearchResult] = []
     @State private var isSearching = false
     @State private var collapse = SessionGroupCollapse.shared
+    // The grouping the reader picked, shared with the session list.
+    @State private var grouping = SessionGroupingStore.shared
 
     private var accent: Color { settings.accent.fill }
 
@@ -38,6 +40,8 @@ struct ChatHistoryDrawer: View {
             .shadow(color: .black.opacity(0.35), radius: Metrics.shadowFloating.radius, x: 6, y: 0)
         }
         .task(id: query) { await runSearch() }
+        // The projects the project grouping names.
+        .task { await store.loadProjects() }
         // The drawer is rebuilt on every presentation: reload so rows that
         // finished in the background carry the gateway's derived unread flag
         // by the time the reader looks (the desktop lights them live).
@@ -58,6 +62,19 @@ struct ChatHistoryDrawer: View {
             Menu {
                 Button("全部展開") { collapse.expandAll(groupKeys) }
                 Button("全部收合") { collapse.collapseAll(groupKeys) }
+                // The desktop groups its conversations four ways; the phone
+                // offers the same four in the same menu.
+                Menu {
+                    ForEach(SessionGroupingMode.allCases) { mode in
+                        Button {
+                            grouping.mode = mode
+                        } label: {
+                            Label(mode.title, systemImage: mode.systemImage)
+                        }
+                    }
+                } label: {
+                    Label("分組", systemImage: grouping.mode.systemImage)
+                }
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 13, weight: .semibold))
@@ -117,7 +134,7 @@ struct ChatHistoryDrawer: View {
         } else {
             List {
                 ForEach(groups) { group in
-                    if group.bucket.isHead {
+                    if group.isHead {
                         // The newest run of conversations carries no title on
                         // the desktop either — it is the untitled head
                         // (apps/desktop/src/lib/session-date-groups.ts). A
@@ -152,10 +169,10 @@ struct ChatHistoryDrawer: View {
                             }
                         } header: {
                             SessionGroupHeader(
-                                label: group.bucket.title,
+                                label: group.title,
                                 isExpanded: isExpanded(group)
                             ) {
-                                collapse.toggle(group.bucket.key)
+                                collapse.toggle(group.key)
                             }
                         }
                     }
@@ -221,16 +238,16 @@ struct ChatHistoryDrawer: View {
     }
 
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: items)
+        SessionGrouping.groups(from: items, mode: grouping.mode, projects: store.projects)
     }
 
     /// The keys of every group, so all of them can be folded at once.
     private var groupKeys: [String] {
-        groups.map(\.bucket.key)
+        groups.map(\.key)
     }
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
-        !collapse.isCollapsed(group.bucket.key)
+        !collapse.isCollapsed(group.key)
     }
 
     private func runSearch() async {

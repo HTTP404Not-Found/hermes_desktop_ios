@@ -111,12 +111,6 @@ struct SessionBucket: Identifiable, Hashable {
     let kind: SessionDateBucket
     let key: String
     let at: Date
-    /// The newest run of conversations, which the desktop leaves untitled.
-    ///
-    /// The head is the handful of conversations that follow one another so
-    /// closely that a title between them would only say "today" again
-    /// (apps/desktop/src/lib/session-date-groups.ts, `headRunCutoffMs`).
-    var isHead: Bool = false
 
     var id: String { key }
 
@@ -342,14 +336,22 @@ extension SessionListItem {
     }
 }
 
-/// A date divider and the rows under it.
+/// A group of conversations and the divider above it.
+///
+/// The desktop draws one divider per group, whatever the grouping is: a
+/// calendar range, a project, a profile or a status. The head of the date
+/// grouping carries no divider at all.
 struct SessionGroup: Identifiable {
-    let bucket: SessionBucket
+    /// The group key, not its kind: two months of different years share a
+    /// kind but never a key.
+    let key: String
+    /// The divider label.
+    let title: String
+    /// The newest run of conversations, which the desktop leaves untitled.
+    let isHead: Bool
     let items: [SessionListItem]
 
-    /// The bucket's key, not its kind: two months of different years share a
-    /// kind but never a key.
-    var id: String { bucket.key }
+    var id: String { key }
 }
 
 /// Puts the sessions under the desktop's calendar buckets.
@@ -361,6 +363,9 @@ enum SessionGrouping {
     static func groups(from items: [SessionListItem], now: Date = Date()) -> [SessionGroup] {
         var buckets: [String: SessionBucket] = [:]
         var rows: [String: [SessionListItem]] = [:]
+        // The group itself carries no calendar kind (a project or a status
+        // group has none), so the calendar order is remembered here.
+        var kindOrder: [String: Int] = [:]
 
         // The newest run of conversations carries no title: the desktop
         // leaves the most recent handful untitled
@@ -378,6 +383,7 @@ enum SessionGrouping {
             }
             let bucket = SessionClock.bucket(for: item.date, now: now)
             buckets[bucket.key] = bucket
+            kindOrder[bucket.key] = bucket.kind.order
             rows[bucket.key, default: []].append(item)
         }
 
@@ -386,19 +392,20 @@ enum SessionGrouping {
             // The head keeps the bucket of its newest conversation, but no
             // title: the desktop draws no divider above it.
             let newest = head.compactMap(\.date).max() ?? now
-            var headBucket = SessionClock.bucket(for: newest, now: now)
-            headBucket = SessionBucket(kind: headBucket.kind, key: "__recent__", at: headBucket.at, isHead: true)
-            groups.append(SessionGroup(bucket: headBucket, items: head))
+            let headBucket = SessionClock.bucket(for: newest, now: now)
+            groups.append(SessionGroup(key: "__recent__", title: headBucket.title, isHead: true, items: head))
         }
 
         groups += buckets.values
             .compactMap { bucket in
                 guard let items = rows[bucket.key], !items.isEmpty else { return nil }
-                return SessionGroup(bucket: bucket, items: items)
+                return SessionGroup(key: bucket.key, title: bucket.title, isHead: false, items: items)
             }
             .sorted { lhs, rhs in
-                if lhs.bucket.kind.order != rhs.bucket.kind.order {
-                    return lhs.bucket.kind.order < rhs.bucket.kind.order
+                let left = kindOrder[lhs.key] ?? 0
+                let right = kindOrder[rhs.key] ?? 0
+                if left != right {
+                    return left < right
                 }
                 // Same kind: the newer range first, so months read backwards
                 // through the year.
@@ -412,17 +419,13 @@ enum SessionGrouping {
         // group; when the head dissolved, the newest calendar group takes its
         // place.
         if let first = groups.first {
-            let bucket = first.bucket
-            groups[0] = SessionGroup(
-                bucket: SessionBucket(kind: bucket.kind, key: bucket.key, at: bucket.at, isHead: true),
-                items: first.items
-            )
+            groups[0] = SessionGroup(key: first.key, title: first.title, isHead: true, items: first.items)
         }
 
         return groups
     }
 
-    private static func newestDate(in items: [SessionListItem]) -> Date {
+    static func newestDate(in items: [SessionListItem]) -> Date {
         items.compactMap(\.date).max() ?? .distantPast
     }
 }

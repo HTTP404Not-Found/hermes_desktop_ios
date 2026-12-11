@@ -26,6 +26,8 @@ struct SessionsListView: View {
     @State private var showImport = false
     @State private var notice: String?
     @State private var collapse = SessionGroupCollapse.shared
+    // The grouping the reader picked, shared with the chat drawer.
+    @State private var grouping = SessionGroupingStore.shared
 
     private var accent: Color { settings.accent.fill }
 
@@ -126,7 +128,7 @@ struct SessionsListView: View {
     private var sessionList: some View {
         List {
             ForEach(groups) { group in
-                if group.bucket.isHead {
+                if group.isHead {
                     // The newest run of conversations carries no title on the
                     // desktop either — it is the untitled head
                     // (apps/desktop/src/lib/session-date-groups.ts). A section
@@ -167,10 +169,10 @@ struct SessionsListView: View {
                         }
                     } header: {
                         SessionGroupHeader(
-                            label: group.bucket.title,
+                            label: group.title,
                             isExpanded: isExpanded(group)
                         ) {
-                            collapse.toggle(group.bucket.key)
+                            collapse.toggle(group.key)
                         }
                     }
                 }
@@ -401,6 +403,19 @@ struct SessionsListView: View {
                     Label("全部標為已讀", systemImage: "checkmark.circle")
                 }
                 .disabled(!displayedItems.contains { $0.isUnread })
+                // The desktop groups its conversations four ways; the phone
+                // offers the same four in the same menu (filter-menu.tsx).
+                Menu {
+                    ForEach(SessionGroupingMode.allCases) { mode in
+                        Button {
+                            grouping.mode = mode
+                        } label: {
+                            Label(mode.title, systemImage: mode.systemImage)
+                        }
+                    }
+                } label: {
+                    Label("分組", systemImage: grouping.mode.systemImage)
+                }
                 Menu {
                     ForEach(SessionOrdering.allCases) { option in
                         Button {
@@ -476,15 +491,15 @@ struct SessionsListView: View {
 
     /// The keys of every group, so all of them can be folded at once.
     private var groupKeys: [String] {
-        groups.map(\.bucket.key)
+        groups.map(\.key)
     }
 
     private var groups: [SessionGroup] {
-        SessionGrouping.groups(from: displayedItems)
+        SessionGrouping.groups(from: displayedItems, mode: grouping.mode, projects: store.projects)
     }
 
     private func isExpanded(_ group: SessionGroup) -> Bool {
-        !collapse.isCollapsed(group.bucket.key)
+        !collapse.isCollapsed(group.key)
     }
 
     private func runSearch() async {
