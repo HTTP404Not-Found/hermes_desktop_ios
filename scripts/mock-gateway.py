@@ -2591,6 +2591,208 @@ def r_git_worktrees(m, q, body):
     return 200, {"worktrees": STATE["git"]["worktrees"]}
 
 
+def _tree_epoch(row):
+    """The stamp the tree sorts a conversation by (project_tree.py::_session_time)."""
+    return _epoch(row.get("last_active") or row.get("started_at") or 0)
+
+
+def _tree_order(row):
+    """The tree's total order (project_tree.py::session_order_key)."""
+    return (_tree_epoch(row), str(row.get("id") or ""))
+
+
+def _tree_under(path, root):
+    """Whether a path sits inside a folder."""
+    path = (path or "").rstrip("/")
+    root = (root or "").rstrip("/")
+    return bool(root) and (path == root or path.startswith(root + "/"))
+
+
+def _tree_base(path):
+    """The folder's own name (project_tree.py::base_name)."""
+    return (path or "").rstrip("/").split("/")[-1]
+
+
+def _tree_lane(row):
+    """The lane a conversation sits in (project_tree.py::_place).
+
+    A repository's own checkout is the trunk lane "<root>::branch::<branch>";
+    a linked worktree is a lane of its own, named after its folder.
+    """
+    cwd = (row.get("cwd") or "").rstrip("/")
+    root = (row.get("git_repo_root") or "").rstrip("/")
+    branch = (row.get("git_branch") or "").strip() or "main"
+    for worktree in STATE["git"]["worktrees"]:
+        wpath = (worktree.get("path") or "").rstrip("/")
+        if not wpath or not _tree_under(cwd, wpath):
+            continue
+        if worktree.get("isMain"):
+            return {"repo": wpath, "id": "%s::branch::%s" % (wpath, branch),
+                    "label": branch, "path": wpath, "isMain": True,
+                    "isKanban": False, "isGit": True}
+        return {"repo": wpath, "id": wpath, "label": _tree_base(wpath),
+                "path": wpath, "isMain": False, "isKanban": False, "isGit": True}
+    anchor = cwd or root
+    if not anchor:
+        return None
+    return {"repo": anchor, "id": "%s::branch::%s" % (anchor, branch),
+            "label": branch, "path": anchor, "isMain": True,
+            "isKanban": False, "isGit": True}
+
+
+def _tree_repos(sessions, folders):
+    """The repo -> lane subtree (project_tree.py::_build_repos).
+
+    The REST route builds the tree without hydrating the lanes, so a lane
+    carries no conversations and no count of its own; the repo carries the
+    count. A declared folder with no conversation still shows up as a repo.
+    """
+    lanes = {}
+    for row in sessions:
+        lane = _tree_lane(row)
+        if lane is None:
+            continue
+        entry = lanes.get(lane["id"])
+        if entry is None:
+            entry = dict(lane)
+            entry["sessions"] = []
+            lanes[lane["id"]] = entry
+        entry["sessions"].append(row)
+    repos = {}
+    for lane in lanes.values():
+        repo = repos.get(lane["repo"])
+        if repo is None:
+            repo = {"id": lane["repo"], "label": _tree_base(lane["repo"]),
+                    "path": lane["repo"], "groups": [], "sessionCount": 0}
+            repos[lane["repo"]] = repo
+        repo["groups"].append({
+            "id": lane["id"], "label": lane["label"], "path": lane["path"],
+            "isMain": lane["isMain"], "isKanban": lane["isKanban"],
+            "isGit": lane["isGit"], "sessions": [],
+        })
+        repo["sessionCount"] += len(lane["sessions"])
+    for repo in repos.values():
+        repo["groups"].sort(key=lambda group: (0 if group["isMain"] else 1, group["label"]))
+    for folder in folders or []:
+        path = (folder.get("path") or "").rstrip("/")
+        if not path or path in repos:
+            continue
+        repos[path] = {"id": path, "label": _tree_base(path), "path": path,
+                       "groups": [], "sessionCount": 0}
+    return list(repos.values())
+
+
+def _tree_node(pid, label, path, repos, sessions, preview_limit, **flags):
+    """One project of the tree (project_tree.py::_project_node).
+
+    The keys are the gateway's own camelCase ones: the phone's decoder
+    leaves a camelCase key alone, so "sessionCount" and "totalCostUsd" have
+    to be spelled exactly this way.
+    """
+    ordered = sorted(sessions, key=_tree_order, reverse=True)
+    node = {
+        "id": pid, "label": label, "path": path, "color": None, "icon": None,
+        "isAuto": False, "isNoProject": False,
+        "sessionCount": len(sessions),
+        "lastActive": max((_tree_epoch(row) for row in sessions), default=0.0),
+        "totalTokens": sum((row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+                           for row in sessions),
+        "totalCostUsd": sum(float(row.get("actual_cost_usd") or row.get("estimated_cost_usd") or 0)
+                            for row in sessions),
+        "repos": repos,
+        "previewSessions": ordered[:preview_limit] if preview_limit > 0 else [],
+        "sessionIds": [row["id"] for row in sessions if row.get("id")],
+    }
+    node.update(flags)
+    return node
+
+
+def r_profiles_projects_tree(m, q, body):
+    """The project tree (hermes_cli/web_routers/profiles.py::get_profiles_projects_tree).
+
+    The gateway builds it with the builder the desktop reads over its socket
+    (tui_gateway/project_tree.py::build_tree): a project, the folders under
+    it, and the lanes -- a branch checkout or a linked worktree -- under each
+    folder. The phone reads this REST route.
+    """
+    limit = 3
+    raw = (q.get("preview_limit") or ["3"])[0]
+    try:
+        limit = max(0, int(raw))
+    except (TypeError, ValueError):
+        limit = 3
+
+    rows = [row for row in STATE["sessions"] if not row.get("archived")]
+
+    # A conversation belongs to the project that claims it, else to the
+    # project whose folder it sits in (project_tree.py::_project_for_session).
+    owned_by = {}
+    for project in STATE["projects"]:
+        if project.get("archived"):
+            continue
+        owned = []
+        for row in rows:
+            claimed = row.get("project_id")
+            if claimed:
+                if claimed == project["id"]:
+                    owned.append(row)
+                continue
+            for folder in project.get("folders") or []:
+                if _tree_under(row.get("cwd") or "", folder.get("path") or ""):
+                    owned.append(row)
+                    break
+        owned_by[project["id"]] = owned
+
+    claimed_ids = set()
+    for owned in owned_by.values():
+        claimed_ids.update(row["id"] for row in owned)
+
+    nodes = []
+    scoped = []
+    for project in STATE["projects"]:
+        if project.get("archived"):
+            continue
+        owned = owned_by[project["id"]]
+        scoped.extend(row["id"] for row in owned)
+        repos = _tree_repos(owned, project.get("folders"))
+        nodes.append(_tree_node(
+            project["id"], project.get("name") or project["id"],
+            project.get("primary_path"), repos, owned, limit,
+            color=project.get("color"), icon=project.get("icon")))
+
+    # The leftovers get a project of their own, keyed by the repository they
+    # sit in (project_tree.py::_auto_buckets); the rest go to the Home bucket.
+    leftovers = [row for row in rows if row["id"] not in claimed_ids]
+    by_root = {}
+    homeless = []
+    for row in leftovers:
+        root = (row.get("git_repo_root") or row.get("cwd") or "").rstrip("/")
+        if not root:
+            homeless.append(row)
+            continue
+        by_root.setdefault(root, []).append(row)
+    for root, owned in by_root.items():
+        scoped.extend(row["id"] for row in owned)
+        repos = _tree_repos(owned, [])
+        nodes.append(_tree_node(root, _tree_base(root), root, repos, owned, limit, isAuto=True))
+    if homeless:
+        scoped.extend(row["id"] for row in homeless)
+        lane = {"id": "__no_project__", "label": "Home", "path": None, "isMain": False,
+                "isKanban": False, "isGit": False, "sessions": []}
+        repo = {"id": "__no_project__", "label": "Home", "path": None, "groups": [lane],
+                "sessionCount": len(homeless)}
+        nodes.append(_tree_node("__no_project__", "Home", None, [repo], homeless, limit,
+                                isNoProject=True))
+
+    nodes.sort(key=lambda node: node.get("lastActive") or 0, reverse=True)
+    return 200, {
+        "projects": nodes,
+        "active_id": None,
+        "scoped_session_ids": scoped,
+        "errors": [],
+    }
+
+
 def r_git_branch_switch(m, q, body):
     # The repository's own working directory moves onto a branch
     # (web_git.py::branch_switch). A branch git does not know is refused the way
@@ -2932,6 +3134,7 @@ ROUTES = [
     ("GET", r"^/api/git/branches$", r_git_branches),
     ("GET", r"^/api/git/base-branches$", r_git_base_branches),
     ("GET", r"^/api/git/worktrees$", r_git_worktrees),
+    ("GET", r"^/api/profiles/projects/tree$", r_profiles_projects_tree),
     ("POST", r"^/api/git/branch/switch$", r_git_branch_switch),
     ("POST", r"^/api/git/worktree/add$", r_git_worktree_add),
     ("POST", r"^/api/git/worktree/remove$", r_git_worktree_remove),

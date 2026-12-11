@@ -282,7 +282,14 @@ struct SessionsListView: View {
                                 ProjectTreeView(
                                     sections: [section],
                                     showsSessions: false,
-                                    onNewSession: { store.startNewSession(inWorkingDirectory: $0) },
+                                    onNewSession: { path in
+                                        // The reader starts a conversation in
+                                        // that folder; the list hands the
+                                        // reader over to it, the way its own
+                                        // "new conversation" does.
+                                        store.startNewSession(inWorkingDirectory: path)
+                                        router.selectedTab = .chat
+                                    },
                                     onSwitchBranch: { path, _ in openWorktreeAction(path: path, action: .switchBranch) },
                                     onRemoveWorktree: { repoPath, _ in openWorktreeAction(path: repoPath, action: .remove) }
                                 )
