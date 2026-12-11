@@ -79,6 +79,13 @@ enum SettingsFieldFallback {
         "browser.use_real_profile": .toggle,
         "browser.allow_private_urls": .toggle,
         "browser.auto_local_for_private_urls": .toggle,
+        // Safety
+        "approvals.mode": .choice(["manual", "smart", "off"]),
+        "approvals.timeout": .number,
+        "approvals.mcp_reload_confirm": .toggle,
+        "security.redact_secrets": .toggle,
+        "security.allow_private_urls": .toggle,
+        "checkpoints.enabled": .toggle,
         // Memory
         "memory.memory_enabled": .toggle,
         "memory.user_profile_enabled": .toggle,

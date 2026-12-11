@@ -29,7 +29,6 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| D3 | 設定 Safety 分頁（approvals、allowlist、redact、private urls、checkpoints） | settings/constants.ts:753-766 | 全無 | 未補 |
 | D5 | 通知設定（Alerts／Sounds） | settings/other-subpages.tsx:23-26 | 無 | 未補 |
 | D6 | 設定 Sessions「預設工作目錄」 | settings/other-subpages.tsx:27-30 | 無 | 未補 |
 
@@ -272,3 +271,15 @@ schema 時仍有對應型別）。code_execution.mode 沿用桌面版 ENUM_OPTIO
 schema 宣告 select 時以 schema 為準）。文案取自桌面版繁體語系。型別檢查 0 errors／22 warnings。
 **已知呈現差異**：清單型欄位（掃描根目錄、排除路徑）以新增／移除的清單呈現，工作目錄以
 文字欄位輸入。
+**設定 Safety 分頁（2026-12-11，D3）**：桌面版 settings/constants.ts 的 safety 區段
+（approvals.mode、approvals.timeout、approvals.mcp_reload_confirm、command_allowlist、
+security.redact_secrets、security.allow_private_urls、checkpoints.enabled），拆成
+config-subpages.ts 的三個子頁（核准／隱私與網路／檢查點）。iOS：新檔
+`Features/Settings/SafetySettingsView.swift` ＋設定首頁「代理」群入口；
+`SettingsSupport.swift` 補 `SettingsFieldFallback` 的型別表（approvals.mode 為 manual／
+smart／off、approvals.timeout 為數值、approvals.mcp_reload_confirm 為開關、
+security.redact_secrets 與 security.allow_private_urls 為開關、checkpoints.enabled 為開關）。
+approvals.mode 沿用桌面版 ENUM_OPTIONS（manual／smart／off，schema 宣告 select 時以 schema
+為準）。文案取自桌面版繁體語系（批准模式／批准逾時／確認 MCP 重新載入／指令允許清單／
+遮蔽密鑰／允許私有 URL／檔案檢查點，以及批准模式、批准逾時、遮蔽密鑰、檔案檢查點四段
+說明）。型別檢查 0 errors／22 warnings。

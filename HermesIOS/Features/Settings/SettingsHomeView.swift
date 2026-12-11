@@ -83,6 +83,11 @@ struct SettingsHomeView: View {
                 systemImage: "globe", tint: Primitive.blue,
                 keywords: ["browser", "瀏覽器", "chrome", "私人網址", "private url"]
             ),
+            SettingsEntry(
+                id: "safety", title: "安全性", subtitle: "命令核准、隱私與檔案檢查點",
+                systemImage: "lock.shield.fill", tint: Primitive.orangeDeep,
+                keywords: ["safety", "安全性", "核准", "approval", "允許清單", "allowlist", "隱私", "privacy", "密鑰", "檢查點", "checkpoint"]
+            ),
         ]),
         Group(id: "system", title: "系統", entries: [
             SettingsEntry(
@@ -228,6 +233,8 @@ struct SettingsHomeView: View {
             NavigationLink { WorkspaceSettingsView() } label: { row(entry) }
         case "browser":
             NavigationLink { BrowserSettingsView() } label: { row(entry) }
+        case "safety":
+            NavigationLink { SafetySettingsView() } label: { row(entry) }
         case "plugins":
             NavigationLink { PluginsSettingsView() } label: { row(entry) }
         case "billing":
