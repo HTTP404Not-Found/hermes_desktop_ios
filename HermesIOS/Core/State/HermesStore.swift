@@ -2243,7 +2243,10 @@ extension HermesStore {
             slashNote("已排入佇列：「\(Self.slashPreview(text))」")
         case .ran:
             // The session was idle, so the gateway ran the message at once:
-            // nothing waits in the queue.
+            // nothing waits in the queue, and the phone has to follow that
+            // turn — the socket's events are a broadcast, so a turn nobody
+            // listens to is lost.
+            await adoptRunningTurn()
             slashNote("這輪已結束，訊息直接送出。")
         case .applied:
             slashNote("訊息已引導進目前這一輪。")
