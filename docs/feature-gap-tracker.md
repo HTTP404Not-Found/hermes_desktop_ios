@@ -44,7 +44,7 @@
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
 | G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；單場線路未驗證：寫入與解析只過型別檢查，五支探針未覆蓋、實機未跑 | 已補 |
-| G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
+| G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 已補（聊天頁工具列的「命令」按鈕：可搜尋的命令面板——開新對話、開啟對話、八個常用設定頁快速開啟）；手機沒有 ⌘K，入口改成按鈕，指令集挑手機可達的 | 已補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 已補（外觀頁「文字與回饋」的「字型」選擇：預設／系統字體／Oswald／JetBrains Mono，套在聊天頁訊息內文）；本機偏好（UserDefaults），不同步 desktop.font_family，桌面版建議清單裡手機載不到的字型不提供 | 已補 |

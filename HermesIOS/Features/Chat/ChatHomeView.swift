@@ -19,6 +19,7 @@ struct ChatHomeView: View {
     @State private var showPreview = false
     @State private var showStatus = false
     @State private var showApprovals = false
+    @State private var showCommandPalette = false
     /// The chat screen's own session store: rename and export live in
     /// SessionsStore (the same client the list and detail screens use); the
     /// rest of the actions menu rides on the shared store.
@@ -201,6 +202,9 @@ struct ChatHomeView: View {
             .sheet(isPresented: $showNewSessionOptions) {
                 NewSessionOptionsView()
                     .presentationDetents([.large])
+            }
+            .sheet(isPresented: $showCommandPalette) {
+                CommandPaletteView()
             }
             .task { await local.configure(with: settings) }
             .alert("重新命名對話", isPresented: renameBinding) {
@@ -772,6 +776,17 @@ struct ChatHomeView: View {
                 }
             }
             .accessibilityLabel("選擇模型")
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            // The desktop's ⌘K palette (command-palette/index.tsx); the phone
+            // has no keyboard shortcut, so it gets a button (G2).
+            Button {
+                showCommandPalette = true
+            } label: {
+                Image(systemName: "command")
+            }
+            .accessibilityLabel("命令面板")
         }
 
         ToolbarItem(placement: .topBarTrailing) {
