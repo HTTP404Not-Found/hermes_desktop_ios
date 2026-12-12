@@ -231,7 +231,7 @@
 
 ## 這次補齊：單場對話的 YOLO 開關
 
-55. **單場對話的 YOLO 開關** — 桌面版有單場對話的核准繞過（YOLO）開關（TUI 的 Shift+Tab、狀態列的閃電；lib/yolo-session.ts:17-37）：它只動那一場對話自己的旗標，不碰全域的 `approvals.mode`（那是安全性頁的開關）。iPhone 版的狀態頁（「Hermes 現在在做什麼」→會話控制）現在有 YOLO 開關：打開它，這一場對話的工具核准就直接執行。**狀態來源**：閘道器的 `session.info` 事件帶 `yolo` 欄位——它是三個來源的 OR（全域 approvals.mode=off、行程的 HERMES_YOLO_MODE、單場旗標；tui_gateway/server.py:1455-1463），也就是「實際生效的核准繞過」；手機版用事件裡的 `stored_session_id` 歸屬到對話，不是一律記到目前開著的那場。**全域 YOLO 開啟時**（approvals.mode=off），單場開關停用並附說明（那時候所有對話本來就繞過，單場開關關不掉它）。**寫入**是 `config.set` 帶 key `yolo` ＋ `session_id`（methods_config_set.py:347），回應 `{value:"1"|"0"}` 立即更新開關狀態。**與桌面版的差異**：桌面版的閃電按鈕常駐狀態列，手機版放在狀態頁的會話控制（比較不顯眼，但不跟對話清單的手勢搶）；開關的初始狀態靠閘道器推播 session.info，還沒推到時顯示為關（第一次推播或切換後即校正）。型別檢查 0 errors／22 warnings；**線路未驗證**——五支探針沒有任何一支覆蓋 config.set 的 yolo 路徑或 session.info 的解析，實機也沒有跑過。
+55. **單場對話的 YOLO 開關** — 桌面版有單場對話的核准繞過（YOLO）開關（TUI 的 Shift+Tab、狀態列的閃電；lib/yolo-session.ts:17-37）：它只動那一場對話自己的旗標，不碰全域的 `approvals.mode`（那是安全性頁的開關）。iPhone 版的狀態頁（「Hermes 現在在做什麼」→會話控制）現在有 YOLO 開關：打開它，這一場對話的工具核准就直接執行。**狀態來源**：閘道器的 `session.info` 事件帶 `yolo` 欄位——它是三個來源的 OR（全域 approvals.mode=off、行程的 HERMES_YOLO_MODE、單場旗標；tui_gateway/server.py:1455-1463），也就是「實際生效的核准繞過」；手機版用事件裡的 `stored_session_id` 歸屬到對話，不是一律記到目前開著的那場。**全域 YOLO 開啟時**（approvals.mode=off），單場開關停用並附說明（那時候所有對話本來就繞過，單場開關關不掉它）。**寫入**是 `config.set` 帶 key `yolo` ＋ `session_id`（methods_config_set.py:347），回應 `{value:"1"|"0"}` 立即更新開關狀態。**與桌面版的差異**：桌面版的閃電按鈕常駐狀態列，手機版放在狀態頁的會話控制（比較不顯眼，但不跟對話清單的手勢搶）；開關的初始狀態靠閘道器推播 session.info，還沒推到時顯示為關（第一次推播或切換後即校正）。型別檢查 0 errors／22 warnings；線路為源碼級覆蓋（2026-12-13 補：probe-session-info-contract.py 核對 session.info 的鍵名、store 的 reportedID 歸屬與 config.set 的寫入／回執解析在手機端源碼裡與閘道器契約一致，0 failures）——執行期行為實機沒有跑過（沒有模擬器）。
 
 ## 這次補齊：已封存對話的設定頁
 

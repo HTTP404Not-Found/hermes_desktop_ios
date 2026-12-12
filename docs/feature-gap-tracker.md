@@ -43,7 +43,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；單場線路未驗證：寫入與解析只過型別檢查，五支探針未覆蓋、實機未跑 | 已補 |
+| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；線路為源碼級覆蓋：probe-session-info-contract.py 核對 session.info 鍵名（yolo／approval_mode／stored_session_id）、store 的 reportedID 歸屬優先、config.set 寫入與 {value} 回執解析在手機端源碼裡與閘道器契約一致（0 failures）；執行期行為仍未實機驗證（無模擬器） | 已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 已補（聊天頁工具列的「命令」按鈕：可搜尋的命令面板——開新對話、開啟對話、八個常用設定頁快速開啟）；手機沒有 ⌘K，入口改成按鈕，指令集挑手機可達的 | 已補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 已補（連線頁「閘道器」區：本機連線登錄檔——新增／編輯／刪除／點一下切換，位址與金鑰寫入「伺服器」並重新連線；每組金鑰各存金鑰圈獨立帳號，首次載入從現有單一連線播種；手動改「伺服器」後核記號會重新對齊生效中的那組）；畫面互動未實機驗證 | 已補 |
