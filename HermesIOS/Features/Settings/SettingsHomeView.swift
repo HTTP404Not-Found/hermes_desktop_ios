@@ -103,6 +103,11 @@ struct SettingsHomeView: View {
                 systemImage: "folder.badge.gearshape.fill", tint: Primitive.mintDeep,
                 keywords: ["sessions", "工作階段", "預設工作目錄", "cwd", "workspace", "資料夾", "folder", "自動封存", "archive", "保留"]
             ),
+            SettingsEntry(
+                id: "vault", title: "憑證保險庫", subtitle: "網站登入、付款與地址的加密保存",
+                systemImage: "key.fill", tint: Primitive.blueInkDark,
+                keywords: ["vault", "保險庫", "憑證", "credential", "bitwarden", "1password", "密碼", "付款", "地址", "login", "payment", "address"]
+            ),
         ]),
         Group(id: "system", title: "系統", entries: [
             SettingsEntry(
@@ -261,6 +266,8 @@ struct SettingsHomeView: View {
             NavigationLink { SafetySettingsView() } label: { row(entry) }
         case "sessions":
             NavigationLink { SessionsSettingsView() } label: { row(entry) }
+        case "vault":
+            NavigationLink { VaultSettingsView() } label: { row(entry) }
         case "notifications":
             NavigationLink { NotificationSettingsView() } label: { row(entry) }
         case "plugins":
