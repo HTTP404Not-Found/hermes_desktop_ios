@@ -381,7 +381,7 @@ enum HermesStreamEvent: Sendable {
     )
     case usage(inputTokens: Int, outputTokens: Int, costUSD: Double?)
     case todosUpdated
-    case sessionInfo(generation: Int?)
+    case sessionInfo(generation: Int?, yolo: Bool?, approvalMode: String?, sessionID: String?)
     case error(String)
     /// The agent reacted to a message (the gateway's message.reaction
     /// event, tui_gateway/contracts/events.py:783): the reacted row's

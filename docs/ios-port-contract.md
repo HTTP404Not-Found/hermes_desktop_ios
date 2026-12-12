@@ -102,6 +102,15 @@
    切換只有場景生命週期知道，而 `RootView` 就是 App 根視圖（`HermesIOSApp` 掛的就是它），
    沒有 extension 點。標記本身、判定規則與未讀點都在
    `Features/Sessions/SessionFinishedUnread.swift`（自己的資料夾），`Core/` 不動。
+   **例外（2026-12-12，第十八處）**：G1 觸及 `Core/Models/HermesChat.swift`、
+   `Core/Networking/HermesGatewaySocket.swift`、`Core/State/HermesStore.swift`：單場對話的
+   YOLO 開關要讀寫閘道器的單場核准繞過。桌面版從 `session.info` 事件的 `yolo` 欄位讀
+   （全域 approvals.mode、行程 env、單場旗標三者的 OR；tui_gateway/server.py:1455-1463），
+   寫入用 `config.set` key `yolo` ＋ `session_id`（methods_config_set.py:347）。手機版把
+   `sessionInfo` 事件擴充帶上 `yolo`／`approval_mode`／`stored_session_id`，store 加
+   `sessionYolo`／`sessionApprovalMode` 狀態與 `setSessionYolo` 寫入方法。事件枚舉、事件解析
+   與對話狀態都在 Core，沒有 extension 點。開關 UI 在 `Features/Chat/SessionStatusSheet.swift`
+   （自己的資料夾）。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。

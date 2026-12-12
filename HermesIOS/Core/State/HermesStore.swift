@@ -78,6 +78,15 @@ final class HermesStore {
     private(set) var usage = HermesUsage()
     private(set) var previewArtifacts: [PreviewArtifact] = []
 
+    /// The approval-bypass state the gateway reports per conversation
+    /// (`session.info`'s `yolo`, server.py::_session_info). It ORs the global
+    /// approvals.mode, the process environment and the session's own flag, so
+    /// it is the bypass the reader actually gets, not the per-session flag.
+    private(set) var sessionYolo: [String: Bool] = [:]
+    /// The global approval mode reported beside it (`approval_mode`; "off" is
+    /// the global bypass, which makes the per-session switch moot).
+    private(set) var sessionApprovalMode: [String: String] = [:]
+
     // Conversation
     /// The durable session key: what REST and `session.resume` address.
     var currentSessionID: String?
@@ -1716,9 +1725,19 @@ final class HermesStore {
         case .todosUpdated:
             break
 
-        case .sessionInfo(let generation):
+        case .sessionInfo(let generation, let yolo, let approvalMode, let reportedID):
             if let generation, let sessionID = currentSessionID {
                 executionGenerations[sessionID] = generation
+            }
+            // Attribute the bypass state to the conversation the gateway named,
+            // not whatever happens to be open: a session.info can carry a
+            // stored key other than the current one.
+            let target = (reportedID?.isEmpty == false) ? reportedID! : currentSessionID
+            if let yolo, let target {
+                sessionYolo[target] = yolo
+            }
+            if let approvalMode, let target {
+                sessionApprovalMode[target] = approvalMode
             }
 
         case .error(let message):
@@ -1868,6 +1887,40 @@ final class HermesStore {
             return nil
         } catch {
             return Self.describe(error)
+        }
+    }
+
+    /// The per-session approval-bypass switch — the desktop's per-session zap.
+    ///
+    /// `config.set` key `yolo` scoped to the live session
+    /// (methods_config_set.py::_set_yolo): it flips this conversation's own
+    /// flag and answers `{value: "1"|"0"}`. The global `approvals.mode` (the
+    /// safety page) is a different write and stays untouched.
+    @discardableResult
+    func setSessionYolo(enabled: Bool) async -> Bool {
+        var runtime = runtimeSessionID ?? ""
+        if runtime.isEmpty, let stored = currentSessionID {
+            runtime = await slashResume(sessionID: stored)?.runtime ?? ""
+        }
+        guard !runtime.isEmpty else {
+            lastError = "還沒連線到這個對話，無法切換 YOLO。"
+            return false
+        }
+        do {
+            let result = try await socket.call("config.set", params: [
+                "session_id": .string(runtime),
+                "key": .string("yolo"),
+                "value": .string(enabled ? "1" : "0"),
+            ])
+            let reported = result.object?["value"]?.string
+            let on = reported == "1" || (reported == nil && enabled)
+            if let target = currentSessionID {
+                sessionYolo[target] = on
+            }
+            return on
+        } catch {
+            lastError = Self.describe(error)
+            return false
         }
     }
 

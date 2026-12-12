@@ -43,7 +43,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 全域已補（安全性頁的開關寫 approvals.mode）；單場對話的閃電按鈕未補 | 部分已補 |
+| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo） | 已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
@@ -340,7 +340,7 @@ apps/desktop/src/store/session-unread.ts:82-85）。判定點放在 App 的前�
 對話（列上的 `is_active`，即手機版的 `.busy` 態），回到前景時重讀清單，把「本來在跑、
 現在閒置」的對話標成背景完成——正在讀的那一場不算（桌面版的 focused 對話同樣不算，
 apps/desktop/src/store/session-states.ts:857）。有本機標記的對話會畫未讀點，即使閘道器水位說
-已讀；對話一旦顯示在畫面上就會清掉該列的標記（聊天頁按對話代號判斷，所以不論從哪裡打開都算，包含閘道器分支出來的子對話與依代號開啟這些 store 自己的路徑），「全部標為已讀」除了清
+已讀；對話顯示在聊天頁上時才會清掉該列的標記（聊天頁按對話代號與是否為選取分頁判斷：從各清單開啟會切到聊天頁所以會清掉，也涵蓋閘道器分支出來的子對話；從其他分頁開啟、還沒切到聊天頁的會留著標記直到讀者抵達聊天頁），「全部標為已讀」除了清
 閘道器水位也清本機標記（桌面版的 ackAllSessionsRead，
 apps/desktop/src/store/session-unread.ts:458-463）。探針 `scripts/probe-session-unread.py`
 六項全過（0.0 水位＝未讀、NULL＝已讀、PATCH 兩方向、標為已讀後新活動重新點亮）。型別檢查

@@ -430,6 +430,14 @@ private struct SessionStatusBody: View {
                     subtitle: "重複執行同一件事，直到你把它關掉。",
                     isOn: $model.isLoopEnabled
                 )
+                Divider().overlay(Palette.separator)
+                toggleControl(
+                    systemImage: "bolt.fill",
+                    title: "YOLO",
+                    subtitle: globalYoloOn ? "全域 YOLO 已開啟，這個對話本來就繞過核准。" : "跳過這個對話的工具核准，讓它直接執行。",
+                    isOn: yoloBinding
+                )
+                .disabled(globalYoloOn)
             }
             .padding(12)
             .background {
@@ -494,6 +502,25 @@ private struct SessionStatusBody: View {
                 Spacer(minLength: 0)
             }
         }
+    }
+
+    /// The YOLO switch reads and writes the store's per-session bypass state.
+    private var yoloBinding: Binding<Bool> {
+        Binding(
+            get: {
+                guard let id = store.currentSessionID else { return false }
+                return store.sessionYolo[id] ?? false
+            },
+            set: { newValue in
+                Task { _ = await store.setSessionYolo(enabled: newValue) }
+            }
+        )
+    }
+
+    /// Whether the global bypass is on, which makes this switch moot.
+    private var globalYoloOn: Bool {
+        guard let id = store.currentSessionID else { return false }
+        return store.sessionApprovalMode[id] == "off"
     }
 
     private func toggleControl(

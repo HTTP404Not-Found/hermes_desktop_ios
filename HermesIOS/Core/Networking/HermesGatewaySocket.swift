@@ -676,7 +676,12 @@ actor HermesGatewaySocket {
             return .todosUpdated
 
         case "session.info":
-            return .sessionInfo(generation: generation)
+            return .sessionInfo(
+                generation: generation,
+                yolo: payload["yolo"] as? Bool,
+                approvalMode: payload["approval_mode"] as? String,
+                sessionID: payload["stored_session_id"] as? String
+            )
 
         default:
             return nil
