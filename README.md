@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Xcode-27-147EFB?style=for-the-badge&logo=xcode&logoColor=white" alt="Xcode 27">
 <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9">
 <img src="https://img.shields.io/badge/dependencies-0-00F279?style=for-the-badge" alt="No dependencies">
-<img src="https://img.shields.io/badge/UI%20tests-24%20passing-00C853?style=for-the-badge" alt="24 UI tests passing">
+<img src="https://img.shields.io/badge/UI%20tests-39-00C853?style=for-the-badge" alt="39 UI tests">
 
 </div>
 
@@ -23,13 +23,14 @@ It talks to your own gateway. Point it at a Hermes server you already run — a 
 </p>
 
 <table>
-<tr><td><b>Chat that streams</b></td><td>Token-by-token replies with Markdown and fenced code, a collapsible reasoning trail, tool calls with their output and duration — each result folded into the call it answers, a failed result shown as failed — a `/` palette listing the gateway's own commands, and a stop control that ends the turn on the phone and drops the connection. The paperclip's 附加 sheet adds a photo, a camera shot, a file picked from the server's workspace tree, or terminal output pasted as a fenced block; what you pick sits above the input as removable chips and goes to the gateway with the turn. A file the answer delivers gets a card you can download or preview in the app. A new-chat button sits beside the input, and 對話清單 — or a swipe from the left edge — slides out a searchable drawer of past conversations grouped by date.</td></tr>
-<tr><td><b>Approvals and clarifications</b></td><td>When the agent needs permission or an answer, a sheet blocks the turn until you choose — once, always, deny with a reason, or answer its questions.</td></tr>
+<tr><td><b>Chat that streams</b></td><td>Token-by-token replies with Markdown and fenced code, a collapsible reasoning trail, tool calls with their output and duration — each result folded into the call it answers, a failed result shown as failed — a `/` palette listing the gateway's own commands, and a stop control that ends the turn on the phone and drops the connection. The paperclip's 附加 sheet adds a photo, a camera shot, a file picked from the server's workspace tree, or terminal output pasted as a fenced block; what you pick sits above the input as removable chips and goes to the gateway with the turn. A file the answer delivers gets a card you can download or preview in the app. A new-chat button sits beside the input, and 對話清單 — or a swipe from the left edge — slides out a searchable drawer of past conversations grouped by date. A 命令 button on the toolbar opens a searchable command palette — start a new chat, open a conversation, jump to the common settings pages — and a search field finds messages inside the conversation you are reading. Math renders too: display equations paint with the app's own subset renderer (the desktop uses KaTeX; a phone has no JS engine) and inline math becomes Unicode, so sentences keep flowing.</td></tr>
+<tr><td><b>Approvals and clarifications</b></td><td>When the agent needs permission or an answer, a sheet blocks the turn until you choose — once, always, deny with a reason, or answer its questions. The status sheet also carries a per-session YOLO switch — the gateway's own approval-bypass flag for that one conversation.</td></tr>
 <tr><td><b>Sign in, don't paste tokens</b></td><td>A gateway exposed on the network uses RFC 8252 native PKCE: the system browser opens its login page, the code comes back to a temporary loopback listener, and tokens land in the Keychain.</td></tr>
 <tr><td><b>The workspace, on a phone</b></td><td>Project tree, file previews, a change review with staging and discards, the shell transcript the agent produced, and a library of what recent sessions made.</td></tr>
 <tr><td><b>Subagents, the way the desktop shows them</b></td><td>A shelf above the composer counts the runs a turn spawned and lists them: the task, what it is doing now, its state, and a timer that keeps counting. Open a run to steer it, stop it, or read its own transcript.</td></tr>
+<tr><td><b>Several gateways, a credential vault</b></td><td>The connection page keeps a device-local list of gateways — add, edit, remove, switch; each connection's API key lives in the Keychain under its own account, and the checkmark always shows which one is live. A credential vault page manages the agent's saved credentials over the gateway's vault RPC: login, payment and address items, plus Bitwarden / 1Password sources with a master-password unlock.</td></tr>
 <tr><td><b>Everything else</b></td><td>Skills, toolsets, MCP servers, agents (which you can file under your own sections), connectors, plugins, the skills market, routines with schedules and runs, messaging platforms, webhooks, inbox, memory graph, and a command center.</td></tr>
-<tr><td><b>Settings that match the desktop</b></td><td>Connection, providers, appearance, models with fallbacks, voice, memory, delegation, plugins, billing, advanced, diagnostics, about.</td></tr>
+<tr><td><b>Settings that match the desktop</b></td><td>Connection (with the multi-gateway list), providers, appearance, chat, models with fallbacks, voice, memory, delegation, workspace, browser, safety, sessions (with an archived-conversations page), the credential vault, plugins, billing, advanced, diagnostics, about.</td></tr>
 </table>
 
 ## Screenshots
@@ -167,8 +168,9 @@ sends one turn to the real gateway and prints the two ids `session.create` /
 and the events that follow — it is how the app's every turn being refused on a
 device was confirmed.
 
-Current status: the app builds clean, all 24 UI tests pass on iPhone 17 against
-the mock (2 opt-in tests are skipped by default), and the real-backend tests pass
+Current status: the app builds clean, the UI suite holds 39 tests — run them
+with scripts/verify-ui.sh against the mock (it needs a simulator runtime;
+2 opt-in tests are skipped by default), and the real-backend tests were last run
 across 22 screens and one real turn.
 The iPad layout
 was checked the same way. The browser sign-in is verified against the mock with
