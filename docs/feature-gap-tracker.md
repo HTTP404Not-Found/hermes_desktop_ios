@@ -43,7 +43,7 @@
 
 | # | 功能 | 桌面版依據 | iOS 現況 | 狀態 |
 |---|---|---|---|---|
-| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo） | 已補 |
+| G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；單場線路未驗證：寫入與解析只過型別檢查，五支探針未覆蓋、實機未跑 | 已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
