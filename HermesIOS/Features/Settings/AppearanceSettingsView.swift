@@ -159,6 +159,17 @@ struct AppearanceSettingsView: View {
             }
             .pickerStyle(.segmented)
 
+            // The desktop's chat/UI face picker (chat-font-setting.tsx); the
+            // phone offers the faces it can actually draw (G5).
+            Picker("字型", selection: Binding(
+                get: { ChatFontStore.shared.family },
+                set: { ChatFontStore.shared.family = $0 }
+            )) {
+                ForEach(ChatFontStore.options, id: \.id) { option in
+                    Text(option.label).tag(option.id)
+                }
+            }
+
             Toggle("觸覺回饋", isOn: Binding(
                 get: { settings.hapticsEnabled },
                 set: { settings.hapticsEnabled = $0 }

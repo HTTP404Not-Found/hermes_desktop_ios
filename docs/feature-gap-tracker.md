@@ -47,7 +47,7 @@
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 無 | 未補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
 | G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
-| G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 只有字級大小 | 未補 |
+| G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 已補（外觀頁「文字與回饋」的「字型」選擇：預設／系統字體／Oswald／JetBrains Mono，套在聊天頁訊息內文）；本機偏好（UserDefaults），不同步 desktop.font_family，桌面版建議清單裡手機載不到的字型不提供 | 已補 |
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器；設定頁的「已封存對話」清單可取消封存或永久刪除） | 已補 |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
 | G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |

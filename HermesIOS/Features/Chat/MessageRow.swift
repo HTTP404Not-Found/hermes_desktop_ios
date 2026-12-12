@@ -151,7 +151,7 @@ struct MessageRow: View {
                         PulseBars(tint: accent)
                     }
                 } else {
-                    MarkdownText(source: prose)
+                    MarkdownText(source: prose, font: ChatFontStore.shared.bodyFont)
                 }
 
                 if !turn.reactions.isEmpty {
