@@ -46,7 +46,7 @@
 | G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；單場線路未驗證：寫入與解析只過型別檢查，五支探針未覆蓋、實機未跑 | 已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 已補（聊天頁工具列的「命令」按鈕：可搜尋的命令面板——開新對話、開啟對話、八個常用設定頁快速開啟）；手機沒有 ⌘K，入口改成按鈕，指令集挑手機可達的 | 已補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
-| G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器（serverURL 在 UserDefaults、apiKey 在 Keychain） | 未補——可移植但中等工程量：需自建本機連線登錄檔＋切換器 UI＋每組金鑰的 Keychain 存放；桌面版 284 行切換器依賴 DesktopRegistryConnection 無法直接搬 |
+| G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 已補（連線頁「閘道器」區：本機連線登錄檔——新增／編輯／刪除／點一下切換，位址與金鑰寫入「伺服器」並重新連線；每組金鑰各存金鑰圈獨立帳號，首次載入從現有單一連線播種；手動改「伺服器」後核記號會重新對齊生效中的那組）；畫面互動未實機驗證 | 已補 |
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 已補（外觀頁「文字與回饋」的「字型」選擇：預設／系統字體／Oswald／JetBrains Mono，套在聊天頁訊息內文）；本機偏好（UserDefaults），不同步 desktop.font_family，桌面版建議清單裡手機載不到的字型不提供 | 已補 |
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器；設定頁的「已封存對話」清單可取消封存或永久刪除） | 已補 |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補——獨立批次工程量：閘道器已有 methods_vault.py（bitwarden／local／onepassword 來源），手機端要接 vault RPC 與大量 UI，非短期可完成 |
@@ -66,7 +66,7 @@
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
 通知與音效設定、工作樹、專案樹的資料夾與工作樹子節點、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
-YOLO 與自動封存、新對話可挑模型與工作目錄。
+YOLO 與自動封存、新對話可挑模型與工作目錄、多閘道器切換（本機連線登錄檔）。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。

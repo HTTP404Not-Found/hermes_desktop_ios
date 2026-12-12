@@ -16,10 +16,15 @@ struct ConnectionSettingsView: View {
     @State private var showKey = false
     @State private var isConnecting = false
     @State private var isEditingServer = false
+    @State private var gatewaySheet: GatewaySheet?
+    @State private var pendingGatewayDelete: GatewayConnection?
+
+    private var registry: GatewayConnectionRegistry { .shared }
 
     var body: some View {
         List {
             accountSection
+            gatewaySection
             serverSection
             webAccessSection
             updateSection
@@ -27,6 +32,7 @@ struct ConnectionSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("連線")
         .task {
+            registry.load(settings: settings)
             serverURL = settings.serverURL
             apiKey = settings.apiKey
             await connection.configure(with: settings)
@@ -35,6 +41,32 @@ struct ConnectionSettingsView: View {
         .refreshable {
             await connection.load()
             await connection.checkForUpdate()
+        }
+        .sheet(item: $gatewaySheet) { sheet in
+            GatewayEditorSheet(
+                editing: sheet.editing,
+                onCancel: { gatewaySheet = nil },
+                onSave: { name, url, key in
+                    await saveGateway(sheet: sheet, name: name, url: url, key: key)
+                }
+            )
+        }
+        .alert(
+            pendingGatewayDelete.map { "刪除閘道器「\($0.name)」？" } ?? "",
+            isPresented: .init(
+                get: { pendingGatewayDelete != nil },
+                set: { if !$0 { pendingGatewayDelete = nil } }
+            )
+        ) {
+            Button("刪除", role: .destructive) {
+                if let pending = pendingGatewayDelete {
+                    registry.remove(id: pending.id)
+                }
+                pendingGatewayDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingGatewayDelete = nil }
+        } message: {
+            Text("只會從這台裝置的清單移除；下面「伺服器」目前的連線不受影響。")
         }
     }
 
@@ -133,6 +165,104 @@ struct ConnectionSettingsView: View {
         formatter.locale = Locale(identifier: "zh_Hant_TW")
         formatter.dateFormat = "M/d HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: expires))
+    }
+
+    // MARK: - Gateways
+
+    /// The desktop's connection switcher, reduced to what a phone can hold:
+    /// a saved list of gateways on this device. Tapping one writes its
+    /// address and key into the server section below and reconnects; keys
+    /// live in the Keychain under per-connection accounts.
+    private var gatewaySection: some View {
+        Section {
+            if registry.connections.isEmpty {
+                Text("尚未儲存閘道器。新增後可以在多組閘道器之間切換。")
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+            } else {
+                ForEach(registry.connections) { connection in
+                    Button {
+                        Task { await applyAndReconnect(connection) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(connection.name)
+                                    .font(Typo.body)
+                                Text(connection.serverURL)
+                                    .font(Typo.meta)
+                                    .foregroundStyle(Palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            if connection.keyAccount != nil {
+                                Image(systemName: "key.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Palette.textTertiary)
+                            }
+                            if registry.activeID == connection.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(Primitive.greenDeep)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            pendingGatewayDelete = connection
+                        } label: {
+                            Label("刪除", systemImage: "trash")
+                        }
+                        Button {
+                            gatewaySheet = GatewaySheet(editing: connection)
+                        } label: {
+                            Label("編輯", systemImage: "pencil")
+                        }
+                        .tint(Primitive.blue)
+                    }
+                }
+            }
+
+            Button {
+                gatewaySheet = GatewaySheet(editing: nil)
+            } label: {
+                Label("新增閘道器", systemImage: "plus.circle.fill")
+                    .font(Typo.body)
+            }
+            .disabled(isConnecting)
+        } header: {
+            SettingsSectionLabel(title: "閘道器")
+        } footer: {
+            Text("多組閘道器存在這台裝置上。點一下切換——位址與金鑰會寫入下面的「伺服器」並重新連線；金鑰各自存在金鑰圈，刪除閘道器會一併清除它的金鑰。")
+        }
+    }
+
+    private func applyAndReconnect(_ gateway: GatewayConnection) async {
+        isConnecting = true
+        defer { isConnecting = false }
+        guard registry.apply(gateway, settings: settings) else { return }
+        await store.configure(with: settings)
+        if store.connection.isConnected {
+            settings.lastConnectedServer = settings.serverURL
+        }
+        serverURL = settings.serverURL
+        apiKey = settings.apiKey
+        await connection.load()
+    }
+
+    private func saveGateway(sheet: GatewaySheet, name: String, url: String, key: String) async {
+        if let editing = sheet.editing {
+            registry.update(id: editing.id, name: name, serverURL: url, apiKey: key)
+            gatewaySheet = nil
+            // Keep the live connection in step when the active entry changed.
+            if registry.activeID == editing.id,
+               let updated = registry.connection(id: editing.id) {
+                await applyAndReconnect(updated)
+            }
+        } else {
+            registry.add(name: name, serverURL: url, apiKey: key)
+            gatewaySheet = nil
+        }
     }
 
     // MARK: - Server
@@ -334,6 +464,7 @@ struct ConnectionSettingsView: View {
         if store.connection.isConnected {
             settings.lastConnectedServer = settings.serverURL
         }
+        registry.syncActive(with: settings)
         await connection.load()
     }
 
@@ -383,6 +514,79 @@ struct ConnectionSettingsView: View {
         case .some("managed-runtime"): return "外部管理的執行環境"
         case .some(let other): return other
         case .none: return "未知"
+        }
+    }
+}
+
+/// Which gateway the add/edit sheet is working on.
+private struct GatewaySheet: Identifiable {
+    var editing: GatewayConnection?
+    var id: String { editing?.id ?? "new" }
+}
+
+/// Add/edit form for one saved gateway. The key is optional: a gateway on the
+/// same machine needs none, and a keyless entry simply applies an empty key.
+private struct GatewayEditorSheet: View {
+    let editing: GatewayConnection?
+    let onCancel: () -> Void
+    let onSave: (_ name: String, _ serverURL: String, _ apiKey: String) async -> Void
+
+    @State private var name = ""
+    @State private var serverURL = ""
+    @State private var apiKey = ""
+    @State private var showKey = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("名稱", text: $name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("伺服器位址", text: $serverURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    HStack {
+                        if showKey {
+                            TextField("API 金鑰（選填）", text: $apiKey)
+                        } else {
+                            SecureField("API 金鑰（選填）", text: $apiKey)
+                        }
+                        Button {
+                            showKey.toggle()
+                        } label: {
+                            Image(systemName: showKey ? "eye.slash" : "eye")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    SettingsSectionLabel(title: "閘道器")
+                } footer: {
+                    Text("金鑰只存這台裝置的金鑰圈；留空代表不用金鑰連線。")
+                }
+            }
+            .navigationTitle(editing == nil ? "新增閘道器" : "編輯閘道器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        Task { await onSave(name, serverURL, apiKey) }
+                    }
+                    .disabled(serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                guard let editing else { return }
+                name = editing.name
+                serverURL = editing.serverURL
+                apiKey = editing.keyAccount.flatMap { KeychainStore.shared.get($0) } ?? ""
+            }
         }
     }
 }
