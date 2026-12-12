@@ -99,6 +99,26 @@ struct SessionsSettingsView: View {
 
             archiveSection
 
+            // The desktop's settings keeps a page of its own for the archived
+            // conversations (sessions-settings.tsx:70); this is the phone's
+            // door to the same list (G6).
+            Section {
+                NavigationLink {
+                    ArchivedSessionsSettingsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("已封存對話")
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textPrimary)
+                        Text("檢視封存的對話，可以取消封存或永久刪除。")
+                            .font(Typo.meta)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                }
+            }
+
             if let archiveError {
                 Section {
                     InlineBanner(kind: .error, title: "無法更新自動封存設定", message: archiveError)
