@@ -161,7 +161,14 @@ struct ChatHomeView: View {
             // a conversation that was already current when the chat page
             // showed up is cleared as well.
             .task(id: store.currentSessionID) {
-                guard let id = store.currentSessionID else { return }
+                guard router.selectedTab == .chat, let id = store.currentSessionID else { return }
+                SessionFinishedUnreadStore.shared.clear(
+                    sessionID: id,
+                    sessions: store.sessions + store.scopedSessions
+                )
+            }
+            .onChange(of: router.selectedTab) { _, _ in
+                guard router.selectedTab == .chat, let id = store.currentSessionID else { return }
                 SessionFinishedUnreadStore.shared.clear(
                     sessionID: id,
                     sessions: store.sessions + store.scopedSessions
