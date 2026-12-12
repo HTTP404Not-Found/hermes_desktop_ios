@@ -1,6 +1,6 @@
 # Hermes for iOS 1.0.5
 
-1.0.4 的後續版本（2026-12-13，標籤 v1.0.5）：補齊桌面版功能盤點的最後一批缺口——G1–G8（單場 YOLO、命令面板、對話內搜尋、多閘道器切換、對話字型、已封存對話頁、憑證保險庫、數學公式渲染）與 C 系列側邊欄缺口（拖曳移到專案、背景完成未讀點等），以及實機回報的四個修正。附件為原始碼 ZIP；未簽章 IPA 待補掛——這個環境的 xcodebuild 目前無法完成封存（CoreSimulatorService 失效、暫存目錄與 DerivedData 的寫入受 sandbox 限制；本專案的 finish-release.sh 對同類故障的指示也是重新開機），在本機終端機執行 scripts/build-ipa.sh 成功後，以 gh release upload v1.0.5 build/HermesIOS-unsigned.ipa 補上。1.0.4 以前的內容保留在下方作為記錄。
+1.0.4 的後續版本（2026-12-13，標籤 v1.0.5）：補齊桌面版功能盤點的最後一批缺口——G1–G8（單場 YOLO、命令面板、對話內搜尋、多閘道器切換、對話字型、已封存對話頁、憑證保險庫、數學公式渲染）與 C 系列側邊欄缺口（拖曳移到專案、背景完成未讀點等），以及實機回報的四個修正。附件為原始碼 ZIP 與未簽章 IPA。IPA 是繞過 xcodebuild 封存做的（這個環境的 sandbox 讓它無法完成：CoreSimulatorService 失效、DerivedData 寫入受限）——程式以工具鏈 -O 全檔編譯、Info.plist 由 Config/Info.plist 具體化（bundle id、版本 1.0.5／5、MinimumOSVersion 17.0、iPhone＋iPad）、字型與圖示入包（圖示由 1024 母圖盒狀降採樣成 60x60@2x／@3x 平鋪；actool 在此環境不可用、沒有 Assets.car，AccentColor 走系統預設，裝置若忽略平鋪圖示會顯示通用圖示）。未簽章、與先前版本相同——用 Sideloadly 或 AltStore 以你自己的 Apple ID 重簽後安裝。此包未經實機執行驗證；若安裝或啟動有異，回本機終端機跑 scripts/build-ipa.sh 做一個封存版（重新開機後，這個環境的 xcodebuild 大概率也會恢復）。1.0.4 以前的內容保留在下方作為記錄。
 
 ## 1.0.4 這次補齊
 
