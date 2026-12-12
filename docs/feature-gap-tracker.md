@@ -46,11 +46,11 @@
 | G1 | YOLO 核准繞過（每場對話／全域） | lib/yolo-session.ts:17,41 | 已補（全域：安全性頁的開關寫 approvals.mode；單場：狀態頁的 YOLO 開關寫 config.set key=yolo、讀 session.info 的 yolo）；單場線路未驗證：寫入與解析只過型別檢查，五支探針未覆蓋、實機未跑 | 已補 |
 | G2 | 全域命令面板 | app/command-palette/index.tsx:1-60 | 已補（聊天頁工具列的「命令」按鈕：可搜尋的命令面板——開新對話、開啟對話、八個常用設定頁快速開啟）；手機沒有 ⌘K，入口改成按鈕，指令集挑手機可達的 | 已補 |
 | G3 | 轉錄內頁內搜尋 | lib/find-in-page-scope.ts:1-30 | 已補（聊天頁的搜尋列：範圍是正在讀的這場對話，命中的是訊息） | 已補 |
-| G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器 | 未補 |
+| G4 | 多連線登錄檔／多閘道器切換 | app/chat/sidebar/connection-switcher.tsx:33 | 只有單一伺服器（serverURL 在 UserDefaults、apiKey 在 Keychain） | 未補——可移植但中等工程量：需自建本機連線登錄檔＋切換器 UI＋每組金鑰的 Keychain 存放；桌面版 284 行切換器依賴 DesktopRegistryConnection 無法直接搬 |
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 已補（外觀頁「文字與回饋」的「字型」選擇：預設／系統字體／Oswald／JetBrains Mono，套在聊天頁訊息內文）；本機偏好（UserDefaults），不同步 desktop.font_family，桌面版建議清單裡手機載不到的字型不提供 | 已補 |
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器；設定頁的「已封存對話」清單可取消封存或永久刪除） | 已補 |
-| G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補 |
-| G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補 |
+| G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 無 | 未補——獨立批次工程量：閘道器已有 methods_vault.py（bitwarden／local／onepassword 來源），手機端要接 vault RPC 與大量 UI，非短期可完成 |
+| G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補——桌面版用 KaTeX（JS 函式庫），手機無 JS 引擎且禁第三方相依；不自製 LaTeX 渲染器即實質不可移植（契約規則 1 封鎖） |
 | G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 已補（輸入框的「排入佇列」按鈕＋鍵盤送出都會排進閘道器的 FIFO） | 已補 |
 
 重新稽核（2026-12-12）用**現在的 iOS 原始碼**對照桌面版（舊 tracker 是 2026-12-10 的盤點，已過時）：除上表八項，另有九項是 tracker 未記錄但 iOS 端已有（用量頁、委派模型路由、星圖、收件匣、命令中心、素材庫、對話產出物索引、會話匯入、代理 todo 面板），十項狀態過時。**G8 受契約 §0 規則 1 限制**（禁止第三方相依）：SwiftUI 沒有原生 LaTeX，要嘛自製解析器、要嘛內嵌 JS 引擎。
