@@ -50,7 +50,7 @@
 | G5 | 對話字型族選擇器（desktop.font_family） | app/settings/chat-font-setting.tsx:24 | 已補（外觀頁「文字與回饋」的「字型」選擇：預設／系統字體／Oswald／JetBrains Mono，套在聊天頁訊息內文）；本機偏好（UserDefaults），不同步 desktop.font_family，桌面版建議清單裡手機載不到的字型不提供 | 已補 |
 | G6 | 自動封存保留策略（sessions.auto_archive） | app/settings/auto-archive.ts:22,47,72 | 已補（工作階段頁的「自動封存」開關＋週期選擇器；設定頁的「已封存對話」清單可取消封存或永久刪除） | 已補 |
 | G7 | 憑證保險庫（Bitwarden／1Password／本機） | app/settings/vault-settings.tsx:40 | 已補（設定→代理群組的「憑證保險庫」頁：閘道器 vault RPC——清單／新增／刪除、來源開關與解鎖鎖定、登入付款地址三類新增表單比照桌面版；密鑰只進不出，詳情頁只顯示後端肯說的中繼資料；桌面特有的 vault.preview.fill 未移植）；解碼探針 scripts/probe-vault-decode.swift 0 failures；畫面互動未實機驗證 | 已補 |
-| G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 無 | 未補——桌面版用 KaTeX（JS 函式庫），手機無 JS 引擎且禁第三方相依；不自製 LaTeX 渲染器即實質不可移植（契約規則 1 封鎖） |
+| G8 | Markdown 數學公式渲染 | components/assistant-ui/markdown-text.tsx:81 | 已補（自製子集渲染器：$$…$$ 區塊與純公式段落走 LaTeXDisplayView——分數上下結構加橫線、根號加頂線、無 Unicode 字元的上下標用基線偏移、希臘字母與運算子靠符號表、過長可橫向捲動；句內 $…$ 用 Unicode 近似所以文字保持流暢可選取；$5 金額、程式碼區塊、程式碼跨度、\\$ 跳脫都不受影響）——不是 KaTeX：禁第三方相依、子集自製（矩陣、cases、對齊環境不支援）；解碼探針 scripts/probe-latex.swift 22 項 0 failures；算出的畫面未實機驗證 | 已補（子集） |
 | G9 | 回合進行中送出＝排入佇列（忙碌送出路徑） | app/chat/composer/busy-submit-state.ts:44-49 | 已補（輸入框的「排入佇列」按鈕＋鍵盤送出都會排進閘道器的 FIFO） | 已補 |
 
 重新稽核（2026-12-12）用**現在的 iOS 原始碼**對照桌面版（舊 tracker 是 2026-12-10 的盤點，已過時）：除上表八項，另有九項是 tracker 未記錄但 iOS 端已有（用量頁、委派模型路由、星圖、收件匣、命令中心、素材庫、對話產出物索引、會話匯入、代理 todo 面板），十項狀態過時。**G8 受契約 §0 規則 1 限制**（禁止第三方相依）：SwiftUI 沒有原生 LaTeX，要嘛自製解析器、要嘛內嵌 JS 引擎。
@@ -66,7 +66,7 @@
 slash 指令本地分派、Telegram 快速設定、技能市集 hub、設定檔封存、工具集 post-setup、
 訊息目錄安裝、記憶提供者 OAuth、session 寫入帶身分、最後八個端點、專案分組與分組模式、
 通知與音效設定、工作樹、專案樹的資料夾與工作樹子節點、繼續上次對話與切換設定檔、篩選與顯示面板、排入訊息佇列面板、
-YOLO 與自動封存、新對話可挑模型與工作目錄、多閘道器切換（本機連線登錄檔）、憑證保險庫（閘道器 vault RPC）。
+YOLO 與自動封存、新對話可挑模型與工作目錄、多閘道器切換（本機連線登錄檔）、憑證保險庫（閘道器 vault RPC）、數學公式渲染（自製 LaTeX 子集）。
 
 **訊息層操作（2026-12-10，A1／A2／A3／B1）**：長按選單 `MessageActionMenu`（Features/Chat/MessageActions.swift）
 ＋編輯器 `MessageEditSheet`＋`HermesStore.editTurn(turnID:)／regenerateTurn(turnID:)／branchFromTurn(rowID:)`。

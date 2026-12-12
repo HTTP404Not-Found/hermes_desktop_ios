@@ -51,6 +51,8 @@ struct MarkdownText: View {
                         .foregroundStyle(color)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                case .math(let expression):
+                    LaTeXDisplayView(expression: expression, font: font, color: color)
                 case .divider:
                     Divider().overlay(Palette.separator)
                 case .table(let table):
@@ -68,6 +70,7 @@ struct MarkdownText: View {
         case bullet(Int, String)
         case quote(String)
         case paragraph(String)
+        case math(String)
         case divider
         case table(MarkdownTableModel)
     }
@@ -87,7 +90,14 @@ struct MarkdownText: View {
         func flushParagraph() {
             let joined = paragraph.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !joined.isEmpty {
-                result.append(.paragraph(joined))
+                // A paragraph that is nothing but one math expression renders
+                // with the math renderer, the way the desktop's KaTeX shows a
+                // display equation (G8).
+                if let expression = LaTeXMath.displayBlock(from: joined) {
+                    result.append(.math(expression))
+                } else {
+                    result.append(.paragraph(joined))
+                }
             }
             paragraph.removeAll()
         }
@@ -114,6 +124,44 @@ struct MarkdownText: View {
                     index += 1
                 }
                 result.append(.code(language.isEmpty ? nil : language, code.joined(separator: "\n")))
+                continue
+            }
+
+            // Display math: a line opening with $$ collects until the closing
+            // $$ (or the end); the renderer paints the expression itself (G8).
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if trimmedLine.hasPrefix("$$") {
+                flushParagraph()
+                var mathLines: [String] = []
+                let rest = String(trimmedLine.dropFirst(2))
+                if rest.count >= 2 && rest.hasSuffix("$$") {
+                    let inner = String(rest.dropFirst().dropLast(2))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !inner.isEmpty {
+                        result.append(.math(inner))
+                    }
+                    index += 1
+                    continue
+                }
+                if !rest.isEmpty {
+                    mathLines.append(rest)
+                }
+                index += 1
+                while index < lines.count {
+                    let candidate = lines[index].trimmingCharacters(in: .whitespaces)
+                    if candidate.count >= 2 && candidate.hasSuffix("$$") {
+                        mathLines.append(String(candidate.dropLast(2)))
+                        index += 1
+                        break
+                    }
+                    mathLines.append(lines[index])
+                    index += 1
+                }
+                let expression = mathLines.joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !expression.isEmpty {
+                    result.append(.math(expression))
+                }
                 continue
             }
 
@@ -192,7 +240,10 @@ struct MarkdownText: View {
     // MARK: - Rendering helpers
 
     private func attributed(_ text: String) -> AttributedString {
-        MarkdownInline.attributed(text)
+        // Inline math ($…$ inside a sentence) goes through the string-level
+        // approximation first — display equations get the renderer, inline
+        // ones get Unicode, so the sentence keeps flowing as text (G8).
+        MarkdownInline.attributed(LaTeXMath.transformInline(text))
     }
 
     private func headingFont(_ level: Int) -> Font {
