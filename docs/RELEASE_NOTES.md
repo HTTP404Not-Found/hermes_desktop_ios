@@ -1,5 +1,19 @@
 # Hermes for iOS 1.0.5
 
+## 2026-12-13 修正版：HermesIOS-unsigned-fixed.ipa（新安裝建議用這個）
+
+實機回報的七個問題已在這個修正版全數處理；原始的 HermesIOS-unsigned.ipa 原樣保留供對照，**新安裝請用修正版**：
+
+1. **模型真實顯示** — 工具列與模型選擇器現在顯示對話「實際運行」的模型：閘道器的 `session.info` 本來就回報 `model`／`provider`／`reasoning_effort`／`reasoning_effort_wire`，手機端補齊了這四個欄位的解析，工具列與勾選標記都改以對話實際模型為準（桌面版 currentPickerSelection 規則）。
+2. **思考程度可選** — 模型選擇器頂部新增「思考程度」區（關閉／最小／低／中／高／極高／最高／超級，與閘道器 `VALID_REASONING_EFFORTS` 逐字核對），走與桌面版 composer 同一條寫入（WS `config.set`，key `reasoning`，作用於當前對話）。
+3. **選模型更清楚** — 模型 id 不再原樣顯示：移植桌面版顯示規則後，`anthropic/claude-opus-4.6` 之類會顯示為「Opus 4.6」，並帶變體標籤（Fast／Flash／Thinking／Preview／Latest）、量化標籤與供應商正規名稱；三個選擇器與工具列同一套規則。
+4. **模型列表與桌面版一致** — 同第 3 項（同一組顯示規則，探針以 13 組桌面規則推演的期望值驗證）。
+5. **外掛在手機顯示** — 外掛頁新增「代理外掛」區，改讀閘道器的 WS `plugins.list`；舊的 `/api/desktop-plugins/*` HTTP 路由只在 webapp surface 提供，手機連閘道器時一律 404，桌面外掛區保留為第二來源。
+6. **表格跑版（候選修法）** — 表格解析器的分隔列從「至少三個破折號」放寬為「至少一個」：模型常見的 `|--|--|`、`|-|-|` 輸出不再解析失敗、降級成純文字。根因未經實機截圖核對（這個環境讀不了圖），若安裝後表格仍跑版，請回報實際長相，再修渲染面。
+7. **圖示還原** — 這個版本放入先前 Xcode 封存編出的 Assets.car 與 `CFBundleIcons`／`CFBundleIconName`／`NSAccentColorName` 鍵，主畫面圖示與強調色還原（原始 IPA 沒有 Assets.car，iOS 17 只會顯示通用圖示、AccentColor 走系統預設）。圖示資產已提交到 `scripts/assets/Assets.car`，`sh scripts/build-ipa-manual.sh` 可重現。
+
+驗證狀態：型別檢查 0 errors、全部探針 0 failures、IPA zip 內容解壓核對（Assets.car 與 repo 副本位元組一致、圖示鍵齊、1.0.5／5、iOS 17.0、arm64）；**未經實機驗證**（環境無模擬器與裝置）——用 Sideloadly／AltStore 以自己的 Apple ID 重簽後安裝，並確認上述七處後回報。版本維持 1.0.5；下方原始段落描述的是原始 IPA 附件。
+
 1.0.4 的後續版本（2026-12-13，標籤 v1.0.5）：補齊桌面版功能盤點的最後一批缺口——G1–G8（單場 YOLO、命令面板、對話內搜尋、多閘道器切換、對話字型、已封存對話頁、憑證保險庫、數學公式渲染）與 C 系列側邊欄缺口（拖曳移到專案、背景完成未讀點等），以及實機回報的四個修正。附件為原始碼 ZIP 與未簽章 IPA。IPA 是繞過 xcodebuild 封存做的（這個環境的 sandbox 讓它無法完成：CoreSimulatorService 失效、DerivedData 寫入受限）——程式以工具鏈 -O 全檔編譯、Info.plist 由 Config/Info.plist 具體化（bundle id、版本 1.0.5／5、MinimumOSVersion 17.0、iPhone＋iPad）、字型與圖示入包（圖示由 1024 母圖盒狀降採樣成 60x60@2x／@3x 平鋪；actool 在此環境不可用、沒有 Assets.car，AccentColor 走系統預設，裝置若忽略平鋪圖示會顯示通用圖示）。未簽章、與先前版本相同——用 Sideloadly 或 AltStore 以你自己的 Apple ID 重簽後安裝。此包未經實機執行驗證；若安裝或啟動有異，回本機終端機跑 scripts/build-ipa.sh 做一個封存版（重新開機後，這個環境的 xcodebuild 大概率也會恢復）。1.0.4 以前的內容保留在下方作為記錄。
 
 ## 1.0.4 這次補齊
