@@ -78,7 +78,7 @@ enum MarkdownTableParser {
 
     /// The delimiter row fixes the column count and each column's alignment.
     ///
-    /// A cell is legal when it is dashes only — at least three of them — with
+    /// A cell is legal when it is dashes only — at least one of them — with
     /// an optional colon on either side for the alignment.
     static func alignments(fromDelimiterRow line: String) -> [MarkdownTableAlignment]? {
         let cells = splitCells(line)
@@ -105,7 +105,11 @@ enum MarkdownTableParser {
             let dashes = text.reduce(into: 0) { count, character in
                 if character == "-" { count += 1 }
             }
-            guard dashes >= 3, dashes == text.count else { return nil }
+            // One dash is enough: the GFM delimiter row only asks for hyphens
+            // and optional alignment colons, and models routinely write
+            // |--|--| — a three-dash floor turned their tables into raw pipe
+            // text on the phone.
+            guard dashes >= 1, dashes == text.count else { return nil }
 
             if leadingColon && trailingColon {
                 alignments.append(.center)
