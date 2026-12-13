@@ -381,7 +381,15 @@ enum HermesStreamEvent: Sendable {
     )
     case usage(inputTokens: Int, outputTokens: Int, costUSD: Double?)
     case todosUpdated
-    case sessionInfo(generation: Int?, yolo: Bool?, approvalMode: String?, sessionID: String?)
+    /// The session's live state, as the gateway reports it (`session.info`,
+    /// tui_gateway/server.py::_session_info): the model and provider the
+    /// conversation is actually running, and its reasoning effort with the
+    /// level the route clamps it to on the wire.
+    case sessionInfo(
+        generation: Int?, yolo: Bool?, approvalMode: String?, sessionID: String?,
+        model: String? = nil, provider: String? = nil,
+        reasoningEffort: String? = nil, reasoningEffortWire: String? = nil
+    )
     case error(String)
     /// The agent reacted to a message (the gateway's message.reaction
     /// event, tui_gateway/contracts/events.py:783): the reacted row's

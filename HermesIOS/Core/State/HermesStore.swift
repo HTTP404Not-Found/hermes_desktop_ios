@@ -87,6 +87,27 @@ final class HermesStore {
     /// the global bypass, which makes the per-session switch moot).
     private(set) var sessionApprovalMode: [String: String] = [:]
 
+    /// One conversation's live model pair, as `session.info` reports it —
+    /// what the conversation is actually running. The profile default in
+    /// `selectedModelID` is what a *new* conversation would get; the desktop
+    /// marks its picker against this pair, not the default.
+    struct SessionLiveModel: Hashable {
+        var model: String
+        var provider: String
+    }
+
+    private(set) var sessionLiveModels: [String: SessionLiveModel] = [:]
+
+    /// One conversation's live reasoning state: the effort in force ("" =
+    /// inherit the model's default) and the level the route actually sends
+    /// for it (`reasoning_effort_wire`; "" = unknown or verbatim).
+    struct SessionLiveReasoning: Hashable {
+        var effort: String
+        var wire: String
+    }
+
+    private(set) var sessionLiveReasoning: [String: SessionLiveReasoning] = [:]
+
     // Conversation
     /// The durable session key: what REST and `session.resume` address.
     var currentSessionID: String?
@@ -752,6 +773,14 @@ final class HermesStore {
         if isStreaming { cancelStreaming() }
         currentSessionID = session.id
         runtimeSessionID = nil
+        // The sessions list already carries the conversation's model pair
+        // (SessionInfo.model/provider); seed the live state so the toolbar
+        // reads the session's model the moment it opens, and the session.info
+        // that follows corrects anything stale.
+        if let model = session.model, !model.isEmpty {
+            sessionLiveModels[session.id] = SessionLiveModel(
+                model: model, provider: session.provider ?? "")
+        }
         // Opening any conversation leaves a previous wall behind; a failure
         // below re-arms it for this one. Hidden tool rows go with it.
         resumeExhaustedSessionID = nil
@@ -1725,7 +1754,8 @@ final class HermesStore {
         case .todosUpdated:
             break
 
-        case .sessionInfo(let generation, let yolo, let approvalMode, let reportedID):
+        case .sessionInfo(let generation, let yolo, let approvalMode, let reportedID,
+                          let liveModel, let liveProvider, let liveEffort, let liveEffortWire):
             if let generation, let sessionID = currentSessionID {
                 executionGenerations[sessionID] = generation
             }
@@ -1738,6 +1768,23 @@ final class HermesStore {
             }
             if let approvalMode, let target {
                 sessionApprovalMode[target] = approvalMode
+            }
+            // The model pair and the reasoning state land the same way: the
+            // gateway re-emits session.info after every write (the reasoning
+            // pick included, methods_config_set.py::_set_reasoning), so this
+            // is the live source the toolbar and the picker mark against.
+            if let liveModel, let target, !liveModel.isEmpty {
+                let previous = sessionLiveModels[target]
+                sessionLiveModels[target] = SessionLiveModel(
+                    model: liveModel,
+                    provider: liveProvider ?? previous?.provider ?? ""
+                )
+            }
+            if let liveEffort, let target {
+                sessionLiveReasoning[target] = SessionLiveReasoning(
+                    effort: liveEffort,
+                    wire: liveEffortWire ?? sessionLiveReasoning[target]?.wire ?? ""
+                )
             }
 
         case .error(let message):
@@ -1989,6 +2036,14 @@ final class HermesStore {
                     message: fields["confirm_message"]?.string ?? "")
                 return
             }
+            if let target = currentSessionID, !model.isEmpty {
+                // Paint the pick the same way the session.info report will:
+                // the conversation's own model, not the profile default.
+                sessionLiveModels[target] = SessionLiveModel(
+                    model: model,
+                    provider: provider ?? sessionLiveModels[target]?.provider ?? ""
+                )
+            }
             if fields["deferred"]?.bool == true {
                 // A turn is streaming; the gateway stashed the pick for the
                 // next turn start. The desktop's exact copy
@@ -2009,6 +2064,95 @@ final class HermesStore {
     func confirmModelSwitch(_ pending: ModelSwitchConfirm) {
         modelSwitchConfirm = nil
         Task { await switchModel(provider: pending.provider, model: pending.model, confirmed: true) }
+    }
+
+    /// The per-session thinking level — the desktop's composer reasoning
+    /// pick and its `/reasoning` slash: a WS `config.set` on the live
+    /// session, key `reasoning` (methods_config_set.py::_set_reasoning),
+    /// which the gateway applies to the running agent and answers with a
+    /// fresh `session.info`, so the report — not this write — is what
+    /// repaints the level. The empty value is refused by the gateway, so
+    /// "inherit" is the absence of a session override, not a level to write.
+    @discardableResult
+    func setSessionReasoning(effort: String) async -> Bool {
+        guard !effort.isEmpty else { return false }
+        var runtime = runtimeSessionID ?? ""
+        if runtime.isEmpty, let stored = currentSessionID {
+            runtime = await slashResume(sessionID: stored)?.runtime ?? ""
+        }
+        guard !runtime.isEmpty else {
+            lastError = "還沒連線到這個對話，無法切換思考程度。"
+            return false
+        }
+        do {
+            _ = try await socket.call("config.set", params: [
+                "session_id": .string(runtime),
+                "key": .string("reasoning"),
+                "value": .string(effort),
+            ])
+            if let target = currentSessionID {
+                // The wire level is unknown until the report lands; clearing
+                // it never shows a stale clamp for the new pick.
+                sessionLiveReasoning[target] = SessionLiveReasoning(effort: effort, wire: "")
+            }
+            return true
+        } catch {
+            lastError = Self.describe(error)
+            return false
+        }
+    }
+
+    /// One row of the gateway's plugin manager (`plugins.list`, the legacy
+    /// flat view the classic /plugins prints — contracts/tools_mcp_plugins.py).
+    /// The HTTP desktop-plugin routes only serve on the webapp surface
+    /// (web_server_surface.py), so the phone reads the same list the
+    /// desktop's Plugins Hub reads, over the connection it already has.
+    struct GatewayPluginRow: Hashable, Identifiable {
+        var name: String
+        var version: String
+        var enabled: Bool
+        var key: String?
+        var toolCount: Int?
+        var hookCount: Int?
+        var commandCount: Int?
+        var error: String?
+
+        var id: String { key ?? name }
+    }
+
+    private(set) var pluginRows: [GatewayPluginRow] = []
+    private(set) var pluginRowsError: String?
+    private(set) var isLoadingPluginRows = false
+
+    func loadPluginRows() async {
+        isLoadingPluginRows = true
+        defer { isLoadingPluginRows = false }
+        try? await socket.connect()
+        do {
+            let result = try await socket.call("plugins.list", params: [:])
+            guard let rows = result.object?["plugins"]?.array else {
+                pluginRows = []
+                pluginRowsError = nil
+                return
+            }
+            pluginRows = rows.compactMap { rowValue in
+                guard case .object(let fields) = rowValue else { return nil }
+                guard let name = fields["name"]?.string, !name.isEmpty else { return nil }
+                return GatewayPluginRow(
+                    name: name,
+                    version: fields["version"]?.string ?? "",
+                    enabled: fields["enabled"]?.bool ?? false,
+                    key: fields["key"]?.string,
+                    toolCount: fields["tools"]?.number.flatMap { Int($0) },
+                    hookCount: fields["hooks"]?.number.flatMap { Int($0) },
+                    commandCount: fields["commands"]?.number.flatMap { Int($0) },
+                    error: fields["error"]?.string
+                )
+            }
+            pluginRowsError = nil
+        } catch {
+            pluginRowsError = Self.describe(error)
+        }
     }
 
     func loadProfiles() async {

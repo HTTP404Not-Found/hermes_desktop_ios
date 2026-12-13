@@ -680,7 +680,11 @@ actor HermesGatewaySocket {
                 generation: generation,
                 yolo: payload["yolo"] as? Bool,
                 approvalMode: payload["approval_mode"] as? String,
-                sessionID: payload["stored_session_id"] as? String
+                sessionID: payload["stored_session_id"] as? String,
+                model: payload["model"] as? String,
+                provider: payload["provider"] as? String,
+                reasoningEffort: payload["reasoning_effort"] as? String,
+                reasoningEffortWire: payload["reasoning_effort_wire"] as? String
             )
 
         default:

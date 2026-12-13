@@ -111,6 +111,18 @@
    `sessionYolo`／`sessionApprovalMode` 狀態與 `setSessionYolo` 寫入方法。事件枚舉、事件解析
    與對話狀態都在 Core，沒有 extension 點。開關 UI 在 `Features/Chat/SessionStatusSheet.swift`
    （自己的資料夾）。
+   **例外（2026-12-13，第十九處）**：模型真實顯示／思考程度／外掛清單批次觸及
+   `Core/Models/HermesChat.swift`、`Core/Networking/HermesGatewaySocket.swift`、
+   `Core/State/HermesStore.swift`：閘道器的 `session.info` 事件本來就回報
+   `model`／`provider`／`reasoning_effort`／`reasoning_effort_wire`
+   （tui_gateway/server.py::_session_info），手機端的事件解析只取了 yolo 等欄位，
+   工具列因此只能顯示設定檔預設、而不是對話實際運行的模型。解析補齊四個欄位；store
+   加入各對話的實際模型與推理狀態（`sessionLiveModels`／`sessionLiveReasoning`，開啟
+   對話時先從清單欄位播種）、`setSessionReasoning`（WS `config.set` key `reasoning`，
+   與桌面版 composer 的 reasoning pill 同一條線，methods_config_set.py::_set_reasoning）
+   與 `loadPluginRows`（WS `plugins.list` — HTTP 的 desktop-plugins 路由只在 webapp
+   surface 提供，手機連閘道器接聽號時是 404）。事件枚舉、事件解析與對話狀態都在
+   Core，沒有 extension 點。思考程度與外掛的畫面在 Features（自己的資料夾）。
 3. 每個 agent 只寫自己擁有的資料夾（見 §5）。兩個 agent 不得寫同一個檔案。
 4. UI 文案一律**繁體中文**字面量，直接寫在 Swift 原始碼裡（不建 strings catalog）。
 5. 註解只寫「為什麼」，不寫「做什麼」。不要留 TODO。
