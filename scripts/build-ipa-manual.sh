@@ -9,8 +9,9 @@
 #      need -plugin-path, exactly like the type-check pass,
 #   2. materialize Info.plist from Config/Info.plist (bundle id, version,
 #      MinimumOSVersion, device family) with plistlib,
-#   3. copy the bundled fonts and generate the flat app icons from the 1024
-#      master (no Assets.car — actool is not always available),
+#   3. copy the bundled fonts, generate the flat app icons from the 1024
+#      master, and carry the compiled Assets.car from a real Xcode build
+#      (actool cannot run in every sandbox; the car is what iOS 17 reads),
 #   4. zip the Payload into build/HermesIOS-unsigned.ipa.
 #
 # The result is unsigned like the archived one: re-sign it with your own
@@ -47,10 +48,32 @@ rm -rf "$BUILD/Payload"
 mkdir -p "$APP"
 cp "$BUILD/HermesIOS" "$APP/HermesIOS"
 cp HermesIOS/Resources/Fonts/*.ttf "$APP/"
-python3 -c 'import plistlib,sys; d=plistlib.load(open(sys.argv[1],"rb")); d["CFBundleDevelopmentRegion"]="en"; d["CFBundleExecutable"]="HermesIOS"; d["CFBundleIdentifier"]="ai.nous.hermes.ios"; d["CFBundleName"]="HermesIOS"; d["CFBundleShortVersionString"]=sys.argv[3]; d["CFBundleVersion"]=sys.argv[4]; d["MinimumOSVersion"]="17.0"; d["UIDeviceFamily"]=[1,2]; d["CFBundleSupportedPlatforms"]=["iPhoneOS"]; plistlib.dump(d, open(sys.argv[2],"wb"))' \
+python3 -c 'import plistlib,sys; d=plistlib.load(open(sys.argv[1],"rb")); d["CFBundleDevelopmentRegion"]="en"; d["CFBundleExecutable"]="HermesIOS"; d["CFBundleIdentifier"]="ai.nous.hermes.ios"; d["CFBundleName"]="HermesIOS"; d["CFBundleShortVersionString"]=sys.argv[3]; d["CFBundleVersion"]=sys.argv[4]; d["MinimumOSVersion"]="17.0"; d["UIDeviceFamily"]=[1,2]; d["CFBundleSupportedPlatforms"]=["iPhoneOS"]; d["CFBundleIcons"]={"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60"],"CFBundleIconName":"AppIcon"}}; d["CFBundleIcons~ipad"]={"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60","AppIcon76x76"],"CFBundleIconName":"AppIcon"}}; d["NSAccentColorName"]="AccentColor"; plistlib.dump(d, open(sys.argv[2],"wb"))' \
   "$ROOT/Config/Info.plist" "$APP/Info.plist" "$VERSION" "$BUILD_NUMBER"
 python3 scripts/make-ios-icons.py \
   HermesIOS/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png "$APP"
+
+# The app icon itself: iOS 17 reads the compiled asset catalog, so the car
+# from a real Xcode build of this project is carried into the bundle (the
+# flat PNGs above stay as the legacy fallback the plist keys name). The
+# catalog last changed 2026-12-04 and the car is newer; regenerate it with
+# an Xcode archive whenever Assets.xcassets changes again.
+CAR_SRC=""
+for candidate in \
+  "$ROOT/build/ipa-stage/Payload/HermesIOS.app/Assets.car" \
+  "$HOME/Library/Developer/Xcode/DerivedData"/HermesIOS-*/Build/Intermediates.noindex/ArchiveIntermediates/HermesIOS/IntermediateBuildFilesPath/HermesIOS.build/Release-iphoneos/HermesIOS.build/assetcatalog_output/thinned/Assets.car \
+  "$ROOT/scripts/assets/Assets.car"; do
+  if [ -f "$candidate" ]; then
+    CAR_SRC="$candidate"
+    break
+  fi
+done
+if [ -n "$CAR_SRC" ]; then
+  cp "$CAR_SRC" "$APP/Assets.car"
+  echo "icon: Assets.car from $CAR_SRC"
+else
+  echo "warning: no Assets.car found — the home-screen icon stays generic" >&2
+fi
 
 cd "$BUILD"
 rm -f "$OUT"
