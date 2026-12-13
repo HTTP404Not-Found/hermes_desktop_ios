@@ -11,6 +11,7 @@ struct ModelPickerSheet: View {
 
     @State private var query = ""
     @State private var isSwitching = false
+    @State private var reasoningError: String?
 
     private var providers: [ModelOptionProvider] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -24,6 +25,7 @@ struct ModelPickerSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                reasoningSection
                 ForEach(providers) { provider in
                     Section {
                         ForEach(models(of: provider), id: \.self) { model in
@@ -42,7 +44,7 @@ struct ModelPickerSheet: View {
                         }
                     } header: {
                         HStack(spacing: 6) {
-                            Text(provider.displayName)
+                            Text(ModelDisplay.providerDisplayNames[provider.slug.lowercased()] ?? provider.displayName)
                             if provider.isCurrent == true {
                                 StatusChip(text: "使用中", kind: .running)
                             }
@@ -96,16 +98,24 @@ struct ModelPickerSheet: View {
     }
 
     private func row(model: String, provider: ModelOptionProvider) -> some View {
-        HStack(spacing: 11) {
+        let parts = ModelDisplay.displayParts(model)
+        return HStack(spacing: 11) {
             InitialsAvatar(
                 name: model,
                 size: 30,
                 seed: UInt64(abs(model.hashValue))
             )
             VStack(alignment: .leading, spacing: 2) {
-                Text(model)
-                    .font(Typo.body)
-                    .foregroundStyle(Palette.textPrimary)
+                HStack(spacing: 6) {
+                    Text(parts.name)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textPrimary)
+                    if !parts.tag.isEmpty {
+                        Text(parts.tag)
+                            .font(Typo.caption)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                }
                 if let source = provider.source, !source.isEmpty {
                     Text(source)
                         .font(Typo.meta)
@@ -113,12 +123,98 @@ struct ModelPickerSheet: View {
                 }
             }
             Spacer(minLength: 0)
-            if store.selectedModelID == model {
+            if isCurrent(model, provider: provider) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Primitive.blue)
             }
         }
         .contentShape(Rectangle())
+    }
+
+    /// The desktop's currentPickerSelection rule: the focused session's
+    /// complete pair wins over the profile default, so the checkmark sits on
+    /// what the conversation is actually running.
+    private func isCurrent(_ model: String, provider: ModelOptionProvider) -> Bool {
+        if let id = store.currentSessionID,
+           let live = store.sessionLiveModels[id], !live.model.isEmpty {
+            return live.model == model
+                && (live.provider.isEmpty || live.provider == provider.slug)
+        }
+        return store.selectedModelID == model
+    }
+
+    // MARK: - Reasoning
+
+    /// The session's live reasoning state, as session.info reports it.
+    private var liveReasoning: HermesStore.SessionLiveReasoning? {
+        guard let id = store.currentSessionID else { return nil }
+        return store.sessionLiveReasoning[id]
+    }
+
+    private var reasoningSection: some View {
+        Section {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
+                ForEach(ModelDisplay.reasoningLevels, id: \.effort) { level in
+                    reasoningChip(level.effort, label: level.label)
+                }
+            }
+            if let note = reasoningNote {
+                Text(note)
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+            }
+            if let reasoningError {
+                InlineBanner(kind: .error, title: "思考程度切換失敗", message: reasoningError)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+        } header: {
+            SettingsSectionLabel(title: "思考程度")
+        } footer: {
+            Text("只套用到這個對話，並以閘道器的回報為準；新的對話跟隨模型預設。")
+        }
+    }
+
+    private func reasoningChip(_ effort: String, label: String) -> some View {
+        let isSelected = liveReasoning?.effort == effort
+        return Button {
+            Task {
+                if await store.setSessionReasoning(effort: effort) {
+                    reasoningError = nil
+                } else {
+                    reasoningError = store.lastError ?? "切換失敗，請重試。"
+                }
+            }
+        } label: {
+            Text(label)
+                .font(Typo.subhead.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Palette.textPrimary : Palette.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background {
+                    Capsule()
+                        .fill(isSelected ? Primitive.blue.opacity(0.18) : Palette.fill8)
+                        .overlay {
+                            if isSelected {
+                                Capsule().strokeBorder(Primitive.blue, lineWidth: 1)
+                            }
+                        }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(isSwitching)
+    }
+
+    private var reasoningNote: String? {
+        guard let live = liveReasoning else { return nil }
+        if live.effort.isEmpty {
+            return "目前跟隨模型預設。"
+        }
+        if !live.wire.isEmpty, live.wire != live.effort {
+            return "目前：" + ModelDisplay.effortLabel(live.effort)
+                + "（這條路線實際上以「" + ModelDisplay.effortLabel(live.wire) + "」送出）"
+        }
+        return "目前：" + ModelDisplay.effortLabel(live.effort)
     }
 }

@@ -41,7 +41,7 @@ struct SettingsModelPicker: View {
                         }
                     } header: {
                         HStack(spacing: 6) {
-                            Text(provider.displayName)
+                            Text(ModelDisplay.providerDisplayNames[provider.slug.lowercased()] ?? provider.displayName)
                             if provider.authenticated == false {
                                 StatusChip(text: "未驗證", kind: .warning)
                             }
@@ -92,12 +92,20 @@ struct SettingsModelPicker: View {
     }
 
     private func row(provider: ModelOptionProvider, model: String) -> some View {
-        HStack(spacing: 11) {
+        let parts = ModelDisplay.displayParts(model)
+        return HStack(spacing: 11) {
             InitialsAvatar(name: model, size: 30, seed: UInt64(abs(model.hashValue)))
             VStack(alignment: .leading, spacing: 2) {
-                Text(model)
-                    .font(Typo.body)
-                    .foregroundStyle(Palette.textPrimary)
+                HStack(spacing: 6) {
+                    Text(parts.name)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textPrimary)
+                    if !parts.tag.isEmpty {
+                        Text(parts.tag)
+                            .font(Typo.caption)
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                }
                 if let source = provider.source, !source.isEmpty {
                     Text(source)
                         .font(Typo.meta)

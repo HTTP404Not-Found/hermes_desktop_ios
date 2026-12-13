@@ -884,11 +884,19 @@ struct ChatHomeView: View {
     }
 
     private var modelLabel: String {
+        // The conversation's own model first — what it is actually running
+        // (session.info), not the profile default a new conversation would
+        // get — then the profile pick, then the gateway's info, and finally
+        // the app's own name. All normalized the desktop's way.
+        if let id = store.currentSessionID,
+           let live = store.sessionLiveModels[id], !live.model.isEmpty {
+            return ModelDisplay.displayName(live.model)
+        }
         if let id = store.selectedModelID, !id.isEmpty {
-            return id
+            return ModelDisplay.displayName(id)
         }
         if let model = store.modelInfo?.model {
-            return model
+            return ModelDisplay.displayName(model)
         }
         return "Hermes"
     }

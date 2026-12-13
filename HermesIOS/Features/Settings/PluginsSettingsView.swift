@@ -8,11 +8,13 @@ import SwiftUI
 /// pages stay on the desktop.
 struct PluginsSettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(HermesStore.self) private var store
 
     @State private var plugins = PluginsSettingsStore()
 
     var body: some View {
         List {
+            agentPluginSection
             noticeSection
             installedSection
             if let errorMessage = plugins.errorMessage {
@@ -25,7 +27,8 @@ struct PluginsSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if plugins.root == nil && !plugins.isLoading && plugins.errorMessage == nil {
+            if plugins.root == nil && !plugins.isLoading && plugins.errorMessage == nil
+                && store.pluginRows.isEmpty && !store.isLoadingPluginRows && store.pluginRowsError == nil {
                 EmptyStateView(
                     systemImage: "puzzlepiece.extension.fill",
                     title: "這個後端不提供外掛",
@@ -37,8 +40,69 @@ struct PluginsSettingsView: View {
         .task {
             await plugins.configure(with: settings)
             await plugins.load()
+            await store.loadPluginRows()
         }
-        .refreshable { await plugins.load() }
+        .refreshable {
+            await plugins.load()
+            await store.loadPluginRows()
+        }
+    }
+
+    /// The gateway's plugin-manager rows, read over the WS connection
+    /// (`plugins.list`) — the HTTP desktop-plugin routes only serve on the
+    /// webapp surface, so this is the list the phone can actually show.
+    private var agentPluginSection: some View {
+        Section {
+            if store.isLoadingPluginRows {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("讀取外掛中…")
+                        .font(Typo.meta)
+                        .foregroundStyle(Palette.textTertiary)
+                }
+            } else if let error = store.pluginRowsError {
+                InlineBanner(kind: .error, title: "無法讀取外掛清單", message: error)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            } else if store.pluginRows.isEmpty {
+                Text("這個後端沒有安裝任何代理外掛。")
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textTertiary)
+            } else {
+                ForEach(store.pluginRows) { row in
+                    HStack(spacing: 10) {
+                        Image(systemName: "puzzlepiece.extension.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Primitive.violet)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.name)
+                                .font(Typo.body)
+                                .foregroundStyle(Palette.textPrimary)
+                            Text(pluginMetaLine(row))
+                                .font(Typo.meta)
+                                .foregroundStyle(Palette.textTertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        StatusChip(text: row.enabled ? "已啟用" : "已停用", kind: row.enabled ? .running : .warning)
+                    }
+                }
+            }
+        } header: {
+            SettingsSectionLabel(title: "代理外掛")
+        } footer: {
+            Text("由閘道器的外掛管理器列出；外掛的設定頁在桌面版。")
+        }
+    }
+
+    private func pluginMetaLine(_ row: HermesStore.GatewayPluginRow) -> String {
+        var parts: [String] = []
+        if !row.version.isEmpty { parts.append("v" + row.version) }
+        if let tools = row.toolCount, tools > 0 { parts.append("\(tools) 個工具") }
+        if let hooks = row.hookCount, hooks > 0 { parts.append("\(hooks) 個鉤子") }
+        if let commands = row.commandCount, commands > 0 { parts.append("\(commands) 個命令") }
+        if let error = row.error, !error.isEmpty { parts.append("錯誤：" + error) }
+        return parts.isEmpty ? row.key ?? "" : parts.joined(separator: " · ")
     }
 
     private var noticeSection: some View {
