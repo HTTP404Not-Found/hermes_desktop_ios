@@ -229,7 +229,9 @@ docs/             desktop inventories, the port contract, screenshots
 - The terminal tab is a read-only transcript: a phone cannot host a PTY.
 - The library scans the eight most recent sessions on device; the desktop scans thirty.
 - Desktop-only surfaces are not ported: floating HUD, pets, keyboard shortcuts, the Quick Entry mini window.
-- No license has been chosen for this port yet.
+## License
+
+Released under the [PolyForm Noncommercial License 1.0.0](LICENSE). Noncommercial use, modification and distribution are permitted; commercial use requires separate permission from the author.
 
 ## Acknowledgements
 
